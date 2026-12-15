@@ -1,0 +1,176 @@
+// Browser checks for Stalllaterne. Run from the repo root:
+//   NODE_PATH=/tmp/pw-test/node_modules node tests/ui.mjs
+import { createServer } from 'node:http';
+import { readFileSync } from 'node:fs';
+import { chromium } from 'playwright';
+
+const root = new URL('..', import.meta.url);
+const indexHtml = readFileSync(new URL('../index.html', import.meta.url));
+
+const server = createServer((req, res) => {
+  const path = (req.url || '/').split('?')[0];
+  if (path === '/' || path === '/index.html') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(indexHtml);
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+});
+
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const { port } = server.address();
+const url = `http://127.0.0.1:${port}/`;
+
+const luna = {
+  id: 'h_luna',
+  name: 'Luna',
+  housing: 'paddock',
+  clipping: 'none',
+  coat: 'low',
+  ageGroup: 'adult',
+  bodyCondition: 'normal',
+  sensitivity: 'normal',
+  notes: 'Mag keine nassen Decken',
+  location: { latitude: 49.1427, longitude: 9.2109, displayName: 'Stall am Waldrand', shortName: 'Stall' },
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+};
+const nino = { ...luna, id: 'h_nino', name: 'Nino', notes: 'Senior', coat: 'high' };
+
+function seed(page, horses, selected) {
+  return page.addInitScript(({ horses, selected }) => {
+    localStorage.setItem('pd_horses', JSON.stringify(horses));
+    localStorage.setItem('pd_selectedHorseId', JSON.stringify(selected));
+    localStorage.setItem('pd_settings', JSON.stringify({ autoRefresh: false, intervalMinutes: 30 }));
+  }, { horses, selected });
+}
+
+const failures = [];
+function check(name, cond, detail) {
+  const ok = !!cond;
+  console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + (detail ? ' — ' + detail : ''));
+  if (!ok) failures.push(name + (detail ? ': ' + detail : ''));
+}
+
+const browser = await chromium.launch({ headless: true });
+
+async function openPage(viewport, horses) {
+  const page = await browser.newPage({ viewport });
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(String(err)));
+  if (horses) await seed(page, horses, horses[0].id);
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(150);
+  return { page, errors };
+}
+
+try {
+  const desktop = { width: 1280, height: 800 };
+  const mobile = { width: 390, height: 844 };
+
+  for (const [label, viewport] of [['desktop', desktop], ['mobile', mobile]]) {
+    const { page, errors } = await openPage(viewport, [luna, nino]);
+    const box = await page.locator('#view-wetter').boundingBox();
+    const shown = await page.locator('#view-wetter').evaluate((el) => getComputedStyle(el).display !== 'none');
+    check(label + ': Wetter ist ohne weiteren Tipp sichtbar', shown && box && box.height > 40, 'display/box');
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    check(label + ': kein horizontales Überlaufen', overflow <= 1, 'overflow ' + overflow);
+    check(label + ': keine Seitenfehler', errors.length === 0, errors.join(' | '));
+    await page.screenshot({ path: `/tmp/stall-${label}.png`, fullPage: true });
+    check(label + ': beide Pferde stehen in der Liste', (await page.locator('#horseList').innerText()).includes('Luna') && (await page.locator('#horseList').innerText()).includes('Nino'));
+    await page.close();
+  }
+
+  {
+    const { page } = await openPage(desktop, null);
+    const results = await page.evaluate(() => window.runCalculationTests());
+    const failed = results.filter((r) => !r.pass);
+    check('Rechenengine: alle Tests grün', failed.length === 0, failed.map((r) => r.name + ' (' + r.detail + ')').join('; ') || results.length + ' Tests');
+    await page.close();
+  }
+
+  {
+    const page = await browser.newPage({ viewport: desktop });
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.evaluate(({ horses, selected }) => {
+      localStorage.setItem('pd_horses', JSON.stringify(horses));
+      localStorage.setItem('pd_selectedHorseId', JSON.stringify(selected));
+      localStorage.setItem('pd_settings', JSON.stringify({ autoRefresh: false, intervalMinutes: 30 }));
+    }, { horses: [luna, nino], selected: luna.id });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const stored = await page.evaluate(() => localStorage.getItem('pd_horses'));
+    const parsed = JSON.parse(stored);
+    check('Reload behält beide Profile', parsed.length === 2 && parsed[0].name === 'Luna' && parsed[1].notes === 'Senior' && parsed[0].coat === 'low');
+    check('Schlüssel pd_horses bleibt', stored.startsWith('[{'));
+    const keys = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('pd_')).sort().join(','));
+    check('Nur die bekannten pd_-Schlüssel', keys === 'pd_horses,pd_selectedHorseId,pd_settings', keys);
+    await page.close();
+  }
+
+  {
+    const page = await browser.newPage({ viewport: mobile });
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.evaluate(({ horses, selected }) => {
+      localStorage.setItem('pd_horses', JSON.stringify(horses));
+      localStorage.setItem('pd_selectedHorseId', JSON.stringify(selected));
+      localStorage.setItem('pd_settings', JSON.stringify({ autoRefresh: false, intervalMinutes: 30 }));
+    }, { horses: [luna], selected: luna.id });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'Pferde' }).click();
+    await page.getByRole('button', { name: 'Pferd hinzufügen' }).click();
+    const coat = await page.locator('#horseForm .seg[data-field="coat"] button.active').getAttribute('data-value');
+    check('Neues Pferd startet mit normalem Winterfell', coat === 'normal', coat);
+    const housingCount = await page.locator('#horseForm .seg[data-field="housing"] button').count();
+    check('Haltungsform hat Offen/Weide', housingCount === 3, String(housingCount));
+    await page.locator('#hName').fill('Milo');
+    await page.locator('#horseForm button[type="submit"]').click();
+    await page.getByText('Milo').waitFor();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const names = await page.evaluate(() => JSON.parse(localStorage.getItem('pd_horses')).map((h) => h.name).sort().join(','));
+    const lunaCoat = await page.evaluate(() => JSON.parse(localStorage.getItem('pd_horses')).find((h) => h.name === 'Luna').coat);
+    check('Neues Pferd bleibt nach Reload, Luna unverändert', names === 'Luna,Milo' && lunaCoat === 'low', names + ' coat ' + lunaCoat);
+    await page.screenshot({ path: '/tmp/stall-mobile-horses.png', fullPage: true });
+    await page.close();
+  }
+
+  {
+    const page = await browser.newPage({ viewport: desktop });
+    await seed(page, [luna, nino], luna.id);
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'Pferde' }).click();
+    await page.locator('#horseList .row', { hasText: 'Luna' }).click();
+    page.once('dialog', (dialog) => dialog.dismiss());
+    await page.locator('#btnDeleteHorse').click();
+    let names = await page.evaluate(() => JSON.parse(localStorage.getItem('pd_horses')).map((h) => h.name).sort().join(','));
+    check('Löschen abbrechen behält das Profil', names === 'Luna,Nino', names);
+    page.once('dialog', (dialog) => dialog.accept());
+    await page.locator('#btnDeleteHorse').click();
+    names = await page.evaluate(() => JSON.parse(localStorage.getItem('pd_horses')).map((h) => h.name).join(','));
+    const ninoNotes = await page.evaluate(() => JSON.parse(localStorage.getItem('pd_horses'))[0].notes);
+    check('Löschen entfernt nur das bestätigte Pferd', names === 'Nino' && ninoNotes === 'Senior', names);
+    await page.close();
+  }
+
+  {
+    const page = await browser.newPage({ viewport: desktop });
+    await page.addInitScript(() => {
+      localStorage.setItem('pd_horses', '{kaputt');
+      localStorage.setItem('pd_settings', JSON.stringify({ autoRefresh: false, intervalMinutes: 30 }));
+    });
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(100);
+    const raw = await page.evaluate(() => localStorage.getItem('pd_horses'));
+    check('Beschädigter Speicher wird beim Öffnen nicht überschrieben', raw === '{kaputt', raw);
+    await page.close();
+  }
+} finally {
+  await browser.close();
+  await new Promise((resolve) => server.close(resolve));
+}
+
+if (failures.length) {
+  console.error('\n' + failures.length + ' fehlgeschlagen');
+  process.exit(1);
+}
+console.log('\nAlle Browser-Prüfungen bestanden.');
