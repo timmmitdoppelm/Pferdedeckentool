@@ -245,7 +245,7 @@ table.blanket-table td:first-child{color:var(--straw);font-weight:600;width:70px
 <main>
 
   <!-- ============ TAB: WETTER (Hauptansicht) ============ -->
-  <section class="view" id="view-wetter">
+  <section class="view active" id="view-wetter">
     <div id="wetterContent"><!-- gerendert von renderWetterTab() --></div>
   </section>
 
@@ -286,7 +286,7 @@ table.blanket-table td:first-child{color:var(--straw);font-weight:600;width:70px
     </div>
     <div class="faq">
       <h3>Warum wird eine Paddockbox anders bewertet als eine geschlossene Box?</h3>
-      <p>In der geschlossenen Box ist ein Pferd deutlich windgeschützter. Die Haltungsform verändert deshalb, wie stark Wind gewichtet wird — nicht die Temperatur selbst.</p>
+      <p>In der geschlossenen Box ist ein Pferd deutlich windgeschützter. Offen oder auf der Weide zählt der Wind voll, in der Paddockbox etwas abgeschwächt, in der geschlossenen Box stark gedämpft. Die Haltungsform verändert, wie stark Wind gewichtet wird — nicht die Temperatur selbst.</p>
     </div>
     <div class="faq">
       <h3>Warum ist Regen so relevant?</h3>
@@ -313,7 +313,7 @@ table.blanket-table td:first-child{color:var(--straw);font-weight:600;width:70px
     <p class="subtle" id="sourcesText">Wetterdaten: Open-Meteo (Modelle: DWD ICON als Hauptmodell; NOAA GFS und ECMWF IFS zum Abgleich).<br>Standortsuche: Photon/OpenStreetMap, Nominatim und Open-Meteo Geocoding (automatischer Fallback).</p>
 
     <h3 style="margin-top:20px;">Datenschutz</h3>
-    <p class="subtle">Deine Pferdedaten werden ausschließlich lokal in deinem Browser gespeichert (localStorage) und nicht an einen eigenen Server übertragen. Für Wetter- und Standortabfragen werden Koordinaten bzw. Ortsnamen an Open-Meteo, Photon (komoot) und OpenStreetMap Nominatim übermittelt.</p>
+    <p class="subtle">Deine Pferdedaten werden ausschließlich lokal in deinem Browser gespeichert (localStorage) und nicht an einen eigenen Server übertragen. Ein Update der Seite löscht diese Profile nicht. Für Wetter- und Standortabfragen werden Koordinaten bzw. Ortsnamen an Open-Meteo, Photon (komoot) und OpenStreetMap Nominatim übermittelt. Für die Schrift wird Google Fonts geladen.</p>
   </section>
 
 </main>
@@ -340,6 +340,7 @@ table.blanket-table td:first-child{color:var(--straw);font-weight:600;width:70px
       <div class="seg" data-field="housing">
         <button type="button" data-value="closed">🏠 Geschlossene Box</button>
         <button type="button" data-value="paddock">🌬️ Paddockbox</button>
+        <button type="button" data-value="open">🌿 Offen / Weide</button>
       </div>
 
       <label for="hLocationQuery">Stallstandort</label>
@@ -423,11 +424,11 @@ table.blanket-table td:first-child{color:var(--straw);font-weight:600;width:70px
 <script>
 'use strict';
 /* =========================================================================
-   TEIL 1 — BERECHNUNGSENGINE (unverändert aus der getesteten Phase-A-Datei
-   übernommen; siehe engine.js für die eigenständige Testsuite mit
-   16/16 bestandenen Tests). Die UI ruft ausschließlich
-   computeBlanketRecommendation() und runCalculationTests() auf und enthält
-   selbst keine Berechnungslogik (Abschnitt 56, Phase B).
+   TEIL 1 — BERECHNUNGSENGINE
+   Die UI ruft computeBlanketRecommendation() auf. runCalculationTests()
+   liegt in dieser Datei und ist über die Browser-Konsole erreichbar.
+   Pferdeprofile bleiben unter festen localStorage-Schlüsseln. Laden und
+   Updates leeren diese Schlüssel nicht und benennen sie nicht um.
    ========================================================================= */
 
 const CALCULATION_CONFIG = {
@@ -439,14 +440,14 @@ const CALCULATION_CONFIG = {
     [0, 0], [5, 2], [15, 10], [25, 20], [35, 34], [60, 55],
   ],
   gustWeight: 0.35,
-  housingWindMultiplier: { closed: 0.25, paddock: 0.85 },
-  rain: { maxMultiplier: 1.6, probabilityWeight: 0.6, amountReferenceMm: 3 },
+  housingWindMultiplier: { closed: 0.25, paddock: 0.85, open: 1 },
+  rain: { maxMultiplier: 1.6, probabilityWeight: 0.6, amountReferenceMm: 3, stillAirMaxGrams: 24 },
   humidity: { referencePercent: 60, maxAdditionPerHour: 1.2 },
   horseModifiers: {
     clipping: { full: 45, partial: 20, none: 0 },
     coat: { low: 15, normal: 0, high: -35 },
     ageGroup: { young: 10, adult: 0, senior: 15 },
-    bodyCondition: { thin: 15, normal: 0, robust: 0 },
+    bodyCondition: { thin: 15, normal: 0, robust: -15 },
     sensitivity: { coldEasily: 20, normal: 0, robust: -15 },
   },
   horseModifierCap: 85,
@@ -593,7 +594,13 @@ function stressRateAt(point, housing) {
   const relevance = coldRelevance(point.temperature);
   const windAndGustWet = (windAdj + gustAdj) * rainMult * relevance;
   const humidityAdd = humidityAddition(point.humidity) * relevance;
-  return cs + windAndGustWet + humidityAdd;
+  // Nasses Fell isoliert schlechter, auch bei Windstille. Der Windanteil ist
+  // oben bereits mit rainMult skaliert; hier kommt nur der windunabhängige
+  // Anteil dazu, damit trockene Nächte unverändert bleiben.
+  const rainCfg = CALCULATION_CONFIG.rain;
+  const rainStrength = rainCfg.maxMultiplier > 1 ? (rainMult - 1) / (rainCfg.maxMultiplier - 1) : 0;
+  const rainAdd = rainStrength * (rainCfg.stillAirMaxGrams || 0) * relevance;
+  return cs + windAndGustWet + humidityAdd + rainAdd;
 }
 function integrateNightLoad(points, housing) {
   let integral = 0;
@@ -627,7 +634,7 @@ function integrateNightLoad(points, housing) {
 function findWorstSustainedWindow(points, housing, windowHours) {
   if (points.length < 2) {
     const rate = stressRateAt(points[0], housing);
-    return { rate, start: points[0].t, peakRate: rate, peakDurationHours: 0, creditFactor: 1 };
+    return { rate, start: points[0].t, peakRate: rate, peakDurationHours: 0, creditFactor: 1, peakTemperature: points[0].temperature };
   }
   const stepMs = 5 * 60 * 1000;
   const sampleTimes = [];
@@ -643,7 +650,8 @@ function findWorstSustainedWindow(points, housing, windowHours) {
   while (hi < rates.length - 1 && rates[hi + 1] >= thresholdRate) hi++;
   const peakDurationHours = (sampleTimes[hi] - sampleTimes[lo]) / 3600000;
   const creditFactor = Math.pow(clamp(peakDurationHours / windowHours, 0, 1), 1.5);
-  return { rate: peakRate * creditFactor, start: sampleTimes[lo], peakRate, peakDurationHours, creditFactor };
+  const peakTemperature = interpolatePointAt(points, sampleTimes[peakIdx]).temperature;
+  return { rate: peakRate * creditFactor, start: sampleTimes[lo], peakRate, peakDurationHours, creditFactor, peakTemperature };
 }
 
 function durationBonusGrams(durationBelow) {
@@ -666,8 +674,10 @@ function mapToBlanketRange(rawInsulation, uncertaintyBoost = 0) {
   const distToLower = clamped - lower, distToUpper = upper - clamped;
   const nearest = distToLower <= distToUpper ? lower : upper;
   const distToNearest = Math.min(distToLower, distToUpper);
-  const threshold = CALCULATION_CONFIG.rangeThresholdGrams + uncertaintyBoost;
-  if (upper > lower && distToNearest > threshold) return { point: null, range: [lower, upper] };
+  // Unsicherheit verkleinert den Radius, in dem auf eine Stufe geschnappt wird.
+  // Vorher wurde sie addiert und unsichere Nächte dadurch auf eine einzelne Zahl gezogen.
+  const snapRadius = Math.max(0, CALCULATION_CONFIG.rangeThresholdGrams - uncertaintyBoost);
+  if (upper > lower && distToNearest > snapRadius) return { point: null, range: [lower, upper] };
   return { point: nearest, range: [nearest, nearest] };
 }
 function computeConfidence({ missingHours = 0, modelSpreadDegrees = 0, forecastDays = 0, isExtreme = false }) {
@@ -702,7 +712,13 @@ function computeBlanketRecommendation({ hourly, sunset, sunrise, housing, horse,
   // Asymmetrisches Kälterisiko: Maximum aus Nachtdurchschnitt und schlimmstem
   // zusammenhängendem Zeitfenster, nicht nur der verwässernde Durchschnitt.
   const weatherInsulation = clamp(Math.max(meanRate, worstWindow.rate) + bonus, 0, 350);
-  const nightRelevance = coldRelevance(curve.mean);
+  // Zuschläge folgen der Kälte, die die Decke bestimmt. Eine kurze Spitze
+  // (kleiner creditFactor) bleibt beim Nachtmittel, eine durchgestandene
+  // kalte Phase zieht die Zuschläge auf ihre Temperatur.
+  const peakTemp = Number.isFinite(worstWindow.peakTemperature) ? worstWindow.peakTemperature : curve.min;
+  const credit = clamp(worstWindow.creditFactor ?? 1, 0, 1);
+  const effectiveTemp = curve.mean + (peakTemp - curve.mean) * credit;
+  const nightRelevance = coldRelevance(effectiveTemp);
   const horseMod = horseModifierSum(horse) * nightRelevance;
   const rawInsulation = clamp(weatherInsulation + horseMod, 0, 350);
   // Modellstreuung senkt die Konfidenz (siehe computeConfidence) und löst ab
@@ -712,8 +728,14 @@ function computeBlanketRecommendation({ hourly, sunset, sunrise, housing, horse,
   // kein Extremwetter.
   const isExtreme = curve.min < -5 || curve.maxCoolingRate > 4;
   const confidence = computeConfidence({ missingHours, modelSpreadDegrees, forecastDays, isExtreme });
-  const uncertaintyBoost = confidence.level === 'low' ? 20 : confidence.level === 'medium' ? 8 : 0;
-  const blanket = mapToBlanketRange(rawInsulation, uncertaintyBoost);
+  const uncertaintyBoost = confidence.level === 'low' ? 12 : confidence.level === 'medium' ? 4 : 0;
+  let blanket = mapToBlanketRange(rawInsulation, uncertaintyBoost);
+  if (confidence.level === 'low') {
+    const steps = CALCULATION_CONFIG.blanketSteps;
+    const upperIdx = steps.indexOf(blanket.range[1]);
+    const next = steps[Math.min((upperIdx < 0 ? steps.length - 1 : upperIdx) + 1, steps.length - 1)];
+    blanket = { point: null, range: [blanket.range[0], Math.max(blanket.range[0], next)] };
+  }
   return { curve, windowHours, weatherInsulation, worstWindow, horseModifier: horseMod, rawInsulation, blanket,
     confidence, isExtreme, warnings: buildWarnings(curve, modelSpreadDegrees, isExtreme) };
 }
@@ -752,6 +774,33 @@ function computeBlanketRecommendation({ hourly, sunset, sunrise, housing, horse,
     assert('TEST I: 45-Min-Spitze deutlich < echte 2h-Kälteperiode', rSpike.rawInsulation < rSustained.rawInsulation * 0.7, rSpike.rawInsulation.toFixed(1)+' vs '+rSustained.rawInsulation.toFixed(1));
     const rDiluted = computeBlanketRecommendation({ hourly: [h(0,20,10),h(2,20,10),h(2,4,10),h(4,4,10),h(4,20,10),h(10,20,10)], sunset, sunrise, housing: 'paddock', horse: isoHorse });
     assert('TEST J: 2h-Kälteperiode schlägt durch, auch bei mildem Umfeld (20°C)', rDiluted.rawInsulation >= rSustained.rawInsulation * 0.95, rDiluted.rawInsulation.toFixed(1)+' vs '+rSustained.rawInsulation.toFixed(1));
+    const near = mapToBlanketRange(102, 0);
+    assert('TEST K: hohe Konfidenz nahe an der Stufe bleibt eine Zahl', near.point === 100, JSON.stringify(near));
+    const mid = mapToBlanketRange(125, 0);
+    assert('TEST L: hohe Konfidenz in der Mitte bleibt eine Spanne', mid.point === null && mid.range[0] === 100 && mid.range[1] === 150, JSON.stringify(mid));
+    const unsure = mapToBlanketRange(102, 12);
+    assert('TEST M: niedrige Konfidenz schnappt nicht auf eine Stufe', unsure.point === null && unsure.range[0] === 100 && unsure.range[1] === 150, JSON.stringify(unsure));
+    const dryStill = computeBlanketRecommendation({ hourly: [h(0,2,0,0,0,0,70),h(5,2,0,0,0,0,70),h(10,2,0,0,0,0,70)], sunset, sunrise, housing: 'paddock', horse: baseHorse({ coat: 'normal' }) });
+    const wetStill = computeBlanketRecommendation({ hourly: [h(0,2,0,0,3,100,70),h(5,2,0,0,3,100,70),h(10,2,0,0,3,100,70)], sunset, sunrise, housing: 'paddock', horse: baseHorse({ coat: 'normal' }) });
+    assert('TEST N: Regen bei Windstille erhöht die Grammzahl', wetStill.rawInsulation > dryStill.rawInsulation + 10, dryStill.rawInsulation.toFixed(1)+' vs '+wetStill.rawInsulation.toFixed(1));
+    const bodyBase = baseHorse({ coat: 'normal', bodyCondition: 'normal' });
+    const bodyRobust = baseHorse({ coat: 'normal', bodyCondition: 'robust' });
+    const coldHours = [h(0,4,8),h(5,4,8),h(10,4,8)];
+    const asNormal = computeBlanketRecommendation({ hourly: coldHours, sunset, sunrise, housing: 'paddock', horse: bodyBase });
+    const asRobust = computeBlanketRecommendation({ hourly: coldHours, sunset, sunrise, housing: 'paddock', horse: bodyRobust });
+    assert('TEST O: kräftiger Körperzustand senkt die Grammzahl gegenüber normal', asRobust.rawInsulation < asNormal.rawInsulation - 10, asNormal.rawInsulation.toFixed(1)+' vs '+asRobust.rawInsulation.toFixed(1));
+    const mildThenCold = [h(0,18,8),h(2,18,8),h(3,2,8),h(7,2,8),h(8,18,8),h(10,18,8)];
+    const unclipped = computeBlanketRecommendation({ hourly: mildThenCold, sunset, sunrise, housing: 'paddock', horse: baseHorse({ coat: 'normal', clipping: 'none' }) });
+    const clipped = computeBlanketRecommendation({ hourly: mildThenCold, sunset, sunrise, housing: 'paddock', horse: baseHorse({ coat: 'normal', clipping: 'full' }) });
+    assert('TEST P: Schur-Zuschlag folgt der kalten Phase, nicht nur dem Nachtmittel', clipped.rawInsulation - unclipped.rawInsulation >= 40, (clipped.rawInsulation - unclipped.rawInsulation).toFixed(1));
+    const lowConf = computeBlanketRecommendation({ hourly: coldHours, sunset, sunrise, housing: 'closed', horse: bodyBase, modelSpreadDegrees: 10, forecastDays: 3 });
+    assert('TEST Q: niedrige Konfidenz zeigt eine Spanne und keine einzelne Zahl', lowConf.confidence.level === 'low' && lowConf.blanket.point === null && lowConf.blanket.range[1] > lowConf.blanket.range[0], lowConf.confidence.level+' '+JSON.stringify(lowConf.blanket));
+    const openWind = computeBlanketRecommendation({ hourly: [h(0,7,25),h(5,7,25),h(10,7,25)], sunset, sunrise, housing: 'open', horse: bodyBase });
+    const paddockWind = computeBlanketRecommendation({ hourly: [h(0,7,25),h(5,7,25),h(10,7,25)], sunset, sunrise, housing: 'paddock', horse: bodyBase });
+    assert('TEST R: Offen/Weide gewichtet Wind stärker als die Paddockbox', openWind.rawInsulation > paddockWind.rawInsulation, paddockWind.rawInsulation.toFixed(1)+' vs '+openWind.rawInsulation.toFixed(1));
+    const berlin = parseMeteoTime('2026-01-15T18:00', 3600);
+    assert('TEST S: Stallzeit mit Offset ist kein UTC-Zeitstempel', berlin === Date.parse('2026-01-15T18:00+01:00') && berlin !== Date.parse('2026-01-15T18:00Z'), String(berlin));
+    assert('TEST T: Speicherschlüssel bleiben stabil', Storage.KEYS.horses === 'pd_horses' && Storage.KEYS.selected === 'pd_selectedHorseId' && Storage.KEYS.settings === 'pd_settings' && Storage.KEYS.weatherCache === 'pd_weatherCache', JSON.stringify(Storage.KEYS));
     let pass = 0;
     results.forEach(r => { console.log('[' + (r.pass ? 'PASS' : 'FAIL') + '] ' + r.name + ' — ' + r.detail); if (r.pass) pass++; });
     console.log(pass + '/' + results.length + ' Tests bestanden.');
@@ -762,15 +811,42 @@ function computeBlanketRecommendation({ hourly, sunset, sunrise, housing, horse,
 /* =========================================================================
    TEIL 2 — SPEICHERUNG (localStorage)
    ========================================================================= */
+let horseStorageUnreadable = false;
+function requestPersistentStorage() {
+  try {
+    if (navigator.storage && typeof navigator.storage.persist === 'function') navigator.storage.persist();
+  } catch (e) { /* Browser verweigert den Antrag, die Daten bleiben trotzdem lokal. */ }
+}
 const Storage = {
+  // Diese Schlüssel nicht umbenennen. Daran hängen bestehende Pferdeprofile.
   KEYS: { horses: 'pd_horses', selected: 'pd_selectedHorseId', settings: 'pd_settings', weatherCache: 'pd_weatherCache' },
-  read(key, fallback) { try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : fallback; } catch (e) { return fallback; } },
+  read(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return fallback;
+      return JSON.parse(raw);
+    } catch (e) {
+      if (key === this.KEYS.horses) horseStorageUnreadable = true;
+      return fallback;
+    }
+  },
   write(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { console.error('Speichern fehlgeschlagen', e); } },
   getHorses() { return this.read(this.KEYS.horses, []); },
-  saveHorses(horses) { this.write(this.KEYS.horses, horses); },
+  saveHorses(horses) {
+    // Ein fehlgeschlagenes Lesen darf die noch vorhandenen Profile nicht mit einer leeren Liste überschreiben.
+    if (horseStorageUnreadable && (!horses || horses.length === 0)) return;
+    if (horses && horses.length) horseStorageUnreadable = false;
+    this.write(this.KEYS.horses, horses);
+    requestPersistentStorage();
+  },
   getSelectedId() { return this.read(this.KEYS.selected, null); },
   setSelectedId(id) { this.write(this.KEYS.selected, id); },
-  getSettings() { return this.read(this.KEYS.settings, { autoRefresh: true, intervalMinutes: 30 }); },
+  getSettings() {
+    const defaults = { autoRefresh: true, intervalMinutes: 30 };
+    const stored = this.read(this.KEYS.settings, defaults);
+    if (!stored || typeof stored !== 'object') return defaults;
+    return { autoRefresh: stored.autoRefresh !== false, intervalMinutes: Number.isFinite(stored.intervalMinutes) ? stored.intervalMinutes : defaults.intervalMinutes };
+  },
   saveSettings(s) { this.write(this.KEYS.settings, s); },
   getWeatherCache() { return this.read(this.KEYS.weatherCache, {}); },
   saveWeatherCacheFor(horseId, entry) {
@@ -968,13 +1044,30 @@ async function fetchWithRetry(url, attempts = 2, delayMs = 700) {
   throw lastErr;
 }
 
+/** Open-Meteo liefert bei timezone=auto Ortszeiten ohne Offset. utc_offset_seconds
+ *  hängt die Stall-Zone an, damit ein Handy in einer anderen Zeitzone die Nacht
+ *  nicht verschiebt. Fehlt der Offset, bleibt das bisherige Verhalten. */
+function parseMeteoTime(iso, offsetSeconds) {
+  if (iso == null) return NaN;
+  const s = String(iso);
+  if (/[zZ]$/.test(s) || /[+-]\d{2}:\d{2}$/.test(s) || /[+-]\d{4}$/.test(s)) return new Date(s).getTime();
+  const off = Number(offsetSeconds);
+  if (!Number.isFinite(off)) return new Date(s).getTime();
+  const sign = off >= 0 ? '+' : '-';
+  const abs = Math.abs(Math.trunc(off));
+  const hh = String(Math.floor(abs / 3600)).padStart(2, '0');
+  const mm = String(Math.floor((abs % 3600) / 60)).padStart(2, '0');
+  return new Date(s + sign + hh + ':' + mm).getTime();
+}
+
 const WeatherNormalizer = {
   normalizeOpenMeteo(data) {
     const h = data.hourly;
+    const offset = data.utc_offset_seconds;
     const out = [];
     for (let i = 0; i < h.time.length; i++) {
       out.push({
-        t: new Date(h.time[i]).getTime(),
+        t: parseMeteoTime(h.time[i], offset),
         temperature: h.temperature_2m[i],
         apparentTemperature: h.apparent_temperature ? h.apparent_temperature[i] : h.temperature_2m[i],
         precipitation: h.precipitation ? h.precipitation[i] : 0,
@@ -1002,8 +1095,9 @@ const WeatherNormalizer = {
   // nicht vorbei ist — unabhängig von der Nachtlänge.
   // Liefert bis zu `count` aufeinanderfolgende Nächte ab der aktuellen/kommenden.
   findNights(data, count = 3) {
-    const sunsetsRaw = data.daily.sunset.map((x) => new Date(x).getTime());
-    const sunrisesRaw = data.daily.sunrise.map((x) => new Date(x).getTime());
+    const offset = data.utc_offset_seconds;
+    const sunsetsRaw = data.daily.sunset.map((x) => parseMeteoTime(x, offset));
+    const sunrisesRaw = data.daily.sunrise.map((x) => parseMeteoTime(x, offset));
     const nights = [];
     for (let i = 0; i < sunsetsRaw.length; i++) {
       if (sunrisesRaw[i + 1] !== undefined) nights.push({ sunset: sunsetsRaw[i], sunrise: sunrisesRaw[i + 1] });
@@ -1013,8 +1107,9 @@ const WeatherNormalizer = {
   },
   findNightBounds(data) {
     const now = Date.now();
-    const sunsetsRaw = data.daily.sunset.map((s) => new Date(s).getTime());
-    const sunrisesRaw = data.daily.sunrise.map((s) => new Date(s).getTime());
+    const offset = data.utc_offset_seconds;
+    const sunsetsRaw = data.daily.sunset.map((s) => parseMeteoTime(s, offset));
+    const sunrisesRaw = data.daily.sunrise.map((s) => parseMeteoTime(s, offset));
     const nights = [];
     for (let i = 0; i < sunsetsRaw.length; i++) {
       if (sunrisesRaw[i + 1] !== undefined) nights.push({ sunset: sunsetsRaw[i], sunrise: sunrisesRaw[i + 1] });
@@ -1035,9 +1130,10 @@ const WeatherNormalizer = {
     const h = spreadData.hourly;
     const keys = Object.keys(h).filter((k) => k.startsWith('temperature_2m'));
     if (keys.length < 2) return 0;
+    const offset = spreadData.utc_offset_seconds;
     const spreads = [];
     for (let i = 0; i < h.time.length; i++) {
-      const t = new Date(h.time[i]).getTime();
+      const t = parseMeteoTime(h.time[i], offset);
       if (t < sunset - 2 * 3600000 || t > sunrise + 3600000) continue;
       const vals = keys.map((k) => h[k][i]).filter((v) => typeof v === 'number');
       if (vals.length < 2) continue;
@@ -1094,7 +1190,7 @@ function fmtTime(ts) {
 }
 function fmtTemp(t) { return (Math.round(t * 10) / 10).toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' °C'; }
 
-const HOUSING_LABEL = { closed: 'Geschlossene Box', paddock: 'Paddockbox' };
+const HOUSING_LABEL = { closed: 'Geschlossene Box', paddock: 'Paddockbox', open: 'Offen / Weide' };
 
 /* =========================================================================
    TEIL 7 — TABS
@@ -1149,7 +1245,7 @@ function openHorseModal(horseId) {
   document.getElementById('horseModalTitle').textContent = horse ? 'Pferd bearbeiten' : 'Neues Pferd';
   document.getElementById('btnDeleteHorse').style.display = horse ? 'inline-flex' : 'none';
 
-  const defaults = { housing: 'paddock', clipping: 'none', coat: 'low', ageGroup: 'adult', bodyCondition: 'normal', sensitivity: 'normal' };
+  const defaults = { housing: 'paddock', clipping: 'none', coat: 'normal', ageGroup: 'adult', bodyCondition: 'normal', sensitivity: 'normal' };
   const values = horse ? { housing: horse.housing, clipping: horse.clipping, coat: horse.coat, ageGroup: horse.ageGroup, bodyCondition: horse.bodyCondition, sensitivity: horse.sensitivity } : defaults;
   document.querySelectorAll('#horseForm .seg').forEach((seg) => {
     const field = seg.dataset.field;
@@ -1239,7 +1335,8 @@ document.getElementById('horseForm').addEventListener('submit', (e) => {
   const lat = parseFloat(document.getElementById('hLat').value);
   const lon = parseFloat(document.getElementById('hLon').value);
   let location = App.formLocation;
-  if (!isNaN(lat) && !isNaN(lon) && (!location || location.latitude !== lat || location.longitude !== lon)) {
+  const coordsDiffer = !location || !Number.isFinite(location.latitude) || Math.abs(location.latitude - lat) > 1e-4 || Math.abs(location.longitude - lon) > 1e-4;
+  if (!isNaN(lat) && !isNaN(lon) && coordsDiffer) {
     location = { displayName: 'Manuell: ' + lat.toFixed(4) + ', ' + lon.toFixed(4), shortName: 'Manuelle Koordinaten', latitude: lat, longitude: lon };
   }
   const now = new Date().toISOString();
@@ -1273,6 +1370,9 @@ document.getElementById('horseForm').addEventListener('submit', (e) => {
 
 document.getElementById('btnDeleteHorse').addEventListener('click', () => {
   if (!App.editingHorseId) return;
+  const horse = App.horses.find((h) => h.id === App.editingHorseId);
+  const name = horse && horse.name ? horse.name : 'Dieses Pferd';
+  if (!window.confirm(name + ' wirklich löschen? Das Profil liegt nur in diesem Browser und ist danach weg.')) return;
   App.horses = App.horses.filter((h) => h.id !== App.editingHorseId);
   Storage.saveHorses(App.horses);
   Storage.deleteHorseData(App.editingHorseId);
@@ -1367,7 +1467,7 @@ function renderNightList(cache) {
       '<div class="row__main">' +
         '<div class="row__title">' + nightLabel(n.sunset) + '</div>' +
         '<div class="row__sub">' + fmtNightDate(n.sunset, n.sunrise) + '</div>' +
-        '<div class="row__sub">🌡️ ' + fmtTemp(w.minActualNight) + ' · 🥶 ' + fmtTemp(w.minApparentNight) + ' · 💨 ' + Math.round(w.maxWindNight) + ' km/h · 🌧️ ' + Math.round(w.precipProbNight) + ' %</div>' +
+        '<div class="row__sub">🌡️ ' + fmtTemp(w.minActualNight) + ' · 🥶 ' + fmtTemp(w.minApparentNight) + ' · 💨 max ' + Math.round(w.maxWindNight) + ' km/h · 🌧️ max ' + Math.round(w.precipProbNight) + ' %</div>' +
       '</div>' +
       '<div class="row__value">' + fmtBlanket(r.blanket) + '<div class="row__sub" style="text-align:right;">' + dot + '</div></div>' +
     '</div>';
@@ -1389,6 +1489,7 @@ function renderResultBlock(horse, cache) {
   }
   if (!cache || !cache.result) {
     html += '<div class="empty"><span class="ic">🔄</span>Lade Wetterdaten für die kommende Nacht ...</div>';
+    html += '<button class="btn ghost" id="btnRefreshWeather" type="button">🔄 Wetter aktualisieren</button>';
     return html;
   }
 
@@ -1443,7 +1544,7 @@ function renderResultBlock(horse, cache) {
 function renderWhyBlock(horse, r, rawWeather) {
   const clippingLabel = { none: 'Nicht geschoren', partial: 'Teilgeschoren', full: 'Vollständig geschoren' }[horse.clipping];
   const coatLabel = { low: 'Wenig', normal: 'Normal', high: 'Stark' }[horse.coat];
-  const rainNote = rawWeather && rawWeather.precipProbNight > 30 ? 'erhöhte Wahrscheinlichkeit (' + Math.round(rawWeather.precipProbNight) + '%)' : 'geringe Wahrscheinlichkeit';
+  const rainNote = rawWeather ? ((rawWeather.precipProbNight > 30 ? 'erhöht' : 'gering') + ', höchste Stunde ' + Math.round(rawWeather.precipProbNight) + ' %') : '—';
   return '<details class="why">' +
     '<summary>Warum ' + (r.blanket.point !== null ? r.blanket.point + ' g' : r.blanket.range.join('–') + ' g') + '?</summary>' +
     '<div class="why-grid">' +
@@ -1451,8 +1552,7 @@ function renderWhyBlock(horse, r, rawWeather) {
       '<div class="why-item"><span class="ic">🥶</span><div class="lab">Gefühlte Tiefsttemperatur</div><div class="val">' + (rawWeather ? fmtTemp(rawWeather.minApparentNight) : '—') + '</div></div>' +
       '<div class="why-item"><span class="ic">📊</span><div class="lab">Mittelwert der Nacht (tatsächlich)</div><div class="val">' + fmtTemp(r.curve.mean) + '</div></div>' +
       (rawWeather && typeof rawWeather.modelSpreadDegrees === 'number' ? '<div class="why-item"><span class="ic">🛰️</span><div class="lab">Modellabweichung (ICON/GFS/ECMWF)</div><div class="val">Ø ' + rawWeather.modelSpreadDegrees.toFixed(1).replace('.', ',') + ' °C</div></div>' : '') +
-      (rawWeather && typeof rawWeather.modelSpreadDegrees === 'number' ? '<div class="why-item"><span class="ic">🛰️</span><div class="lab">Modellabweichung (ICON/GFS/ECMWF)</div><div class="val">Ø ' + rawWeather.modelSpreadDegrees.toFixed(1).replace('.', ',') + ' °C</div></div>' : '') +
-      '<div class="why-item"><span class="ic">💨</span><div class="lab">Wind (max. Ø)</div><div class="val">' + (rawWeather ? Math.round(rawWeather.maxWindNight) + ' km/h' : '—') + '</div></div>' +
+      '<div class="why-item"><span class="ic">💨</span><div class="lab">Wind (Maximum)</div><div class="val">' + (rawWeather ? Math.round(rawWeather.maxWindNight) + ' km/h' : '—') + '</div></div>' +
       '<div class="why-item"><span class="ic">🏠</span><div class="lab">Haltung</div><div class="val">' + HOUSING_LABEL[horse.housing] + '</div></div>' +
       '<div class="why-item"><span class="ic">🌧️</span><div class="lab">Niederschlag</div><div class="val">' + rainNote + '</div></div>' +
       '<div class="why-item"><span class="ic">🐴</span><div class="lab">Fell / Schur</div><div class="val">' + coatLabel + ' · ' + clippingLabel + '</div></div>' +
@@ -1469,7 +1569,8 @@ function drawChart(horseId, cache) {
   const W = 640, H = 240, padL = 40, padR = 12, padT = 14, padB = 30;
   const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
   const allT = pts.flatMap((p) => [p.temperature, p.apparentTemperature]);
-  const yMin = Math.floor(Math.min(...allT) - 1), yMax = Math.ceil(Math.max(...allT) + 1);
+  const yMin = Math.floor(Math.min(...allT) - 1);
+  const yMax = Math.max(yMin + 1, Math.ceil(Math.max(...allT) + 1));
   const x = (t) => padL + ((t - t0) / (t1 - t0)) * (W - padL - padR);
   const y = (v) => padT + (1 - (v - yMin) / (yMax - yMin)) * (H - padT - padB);
   const line = (key) => pts.map((p, i) => (i ? 'L' : 'M') + x(p.t).toFixed(1) + ' ' + y(p[key]).toFixed(1)).join(' ');
@@ -1511,49 +1612,69 @@ function drawChart(horseId, cache) {
 /* =========================================================================
    TEIL 10 — WETTER LADEN & ENGINE AUFRUFEN
    ========================================================================= */
-async function refreshWeatherForSelected(manual) {
-  const horse = App.horses.find((h) => h.id === App.selectedHorseId);
-  if (!horse || !horse.location) return;
-  try {
-    const [forecastRaw, spreadRaw] = await Promise.all([
-      WeatherAPI.getForecast(horse.location.latitude, horse.location.longitude),
-      WeatherAPI.getModelSpread(horse.location.latitude, horse.location.longitude).catch(() => null),
-    ]);
-    const hourly = WeatherNormalizer.normalizeOpenMeteo(forecastRaw);
-    const nightBounds = WeatherNormalizer.findNights(forecastRaw, 3);
-    if (nightBounds.length === 0) throw new Error('Keine Sonnenauf-/-untergangszeiten in den Wetterdaten.');
-    const nights = nightBounds.map((nb, idx) => {
-      const { sunset, sunrise } = nb;
-      const modelSpreadDegrees = WeatherNormalizer.computeModelSpreadDegrees(spreadRaw, sunset, sunrise);
-      // forecastDays = Abstand in Tagen: spätere Nächte bekommen automatisch weniger Konfidenz
-      const result = computeBlanketRecommendation({ hourly, sunset, sunrise, housing: horse.housing, horse, modelSpreadDegrees, forecastDays: idx + 1 });
-      const nightPts = hourly.filter((p) => p.t >= sunset - 2 * 3600000 && p.t <= sunrise + 3600000);
-      const rawWeather = {
-        maxWindNight: Math.max(...nightPts.map((p) => p.windSpeed), 0),
-        maxGustNight: Math.max(...nightPts.map((p) => p.windGust), 0),
-        precipProbNight: Math.max(...nightPts.map((p) => p.precipitationProbability), 0),
-        // "gefühlt" = Open-Meteo apparent_temperature (menschliches Empfindungsmaß, nur informativ)
-        minActualNight: Math.min(...nightPts.map((p) => p.temperature)),
-        minApparentNight: Math.min(...nightPts.map((p) => p.apparentTemperature)),
-        chartPoints: nightPts,
-        sunset, sunrise, modelSpreadDegrees,
-      };
-      return { sunset, sunrise, result, rawWeather };
-    });
-    const result = nights[0].result, rawWeather = nights[0].rawWeather;
+async function loadHorseWeather(horse) {
+  const [forecastRaw, spreadRaw] = await Promise.all([
+    WeatherAPI.getForecast(horse.location.latitude, horse.location.longitude),
+    WeatherAPI.getModelSpread(horse.location.latitude, horse.location.longitude).catch(() => null),
+  ]);
+  const hourly = WeatherNormalizer.normalizeOpenMeteo(forecastRaw);
+  const nightBounds = WeatherNormalizer.findNights(forecastRaw, 3);
+  if (nightBounds.length === 0) throw new Error('Keine Sonnenauf-/-untergangszeiten in den Wetterdaten.');
+  const nights = nightBounds.map((nb, idx) => {
+    const { sunset, sunrise } = nb;
+    const modelSpreadDegrees = WeatherNormalizer.computeModelSpreadDegrees(spreadRaw, sunset, sunrise);
+    // forecastDays = Abstand in Tagen: spätere Nächte bekommen automatisch weniger Konfidenz
+    const result = computeBlanketRecommendation({ hourly, sunset, sunrise, housing: horse.housing, horse, modelSpreadDegrees, forecastDays: idx + 1 });
+    const nightPts = hourly.filter((p) => p.t >= sunset - 2 * 3600000 && p.t <= sunrise + 3600000);
+    const rawWeather = {
+      maxWindNight: Math.max(...nightPts.map((p) => p.windSpeed), 0),
+      maxGustNight: Math.max(...nightPts.map((p) => p.windGust), 0),
+      precipProbNight: Math.max(...nightPts.map((p) => p.precipitationProbability), 0),
+      // "gefühlt" = Open-Meteo apparent_temperature (menschliches Empfindungsmaß, nur informativ)
+      minActualNight: Math.min(...nightPts.map((p) => p.temperature)),
+      minApparentNight: Math.min(...nightPts.map((p) => p.apparentTemperature)),
+      chartPoints: nightPts,
+      sunset, sunrise, modelSpreadDegrees,
+    };
+    return { sunset, sunrise, result, rawWeather };
+  });
+  return { result: nights[0].result, rawWeather: nights[0].rawWeather, nights, updatedAt: Date.now(), failed: false };
+}
 
-    Storage.saveWeatherCacheFor(horse.id, { result, rawWeather, nights, updatedAt: Date.now(), failed: false });
-  } catch (err) {
-    // Nur ECHTE Abruf-/Berechnungsfehler landen hier — Darstellungsfehler nicht mehr.
-    console.error(err);
-    const existing = Storage.getWeatherCache()[horse.id];
-    Storage.saveWeatherCacheFor(horse.id, { result: existing ? existing.result : null, rawWeather: existing ? existing.rawWeather : null, nights: existing ? existing.nights : null, updatedAt: existing ? existing.updatedAt : null, failed: true, errorMessage: err.message || String(err) });
-    safeRender();
-    if (manual) showToast('⚠️ Wetterdaten konnten nicht geladen werden.');
-    return;
+let refreshInFlight = false;
+async function refreshHorses(horses, manual) {
+  const list = (horses || []).filter((h) => h && h.location);
+  if (!list.length || refreshInFlight) return;
+  refreshInFlight = true;
+  let anyFailed = false;
+  try {
+    for (const horse of list) {
+      try {
+        Storage.saveWeatherCacheFor(horse.id, await loadHorseWeather(horse));
+      } catch (err) {
+        // Nur ECHTE Abruf-/Berechnungsfehler landen hier — Darstellungsfehler nicht mehr.
+        // Pferdeprofile werden hier nicht angefasst.
+        anyFailed = true;
+        console.error(err);
+        const existing = Storage.getWeatherCache()[horse.id];
+        Storage.saveWeatherCacheFor(horse.id, { result: existing ? existing.result : null, rawWeather: existing ? existing.rawWeather : null, nights: existing ? existing.nights : null, updatedAt: existing ? existing.updatedAt : null, failed: true, errorMessage: err.message || String(err) });
+      }
+    }
+  } finally {
+    refreshInFlight = false;
   }
   safeRender();
-  if (manual) showToast('Wetter aktualisiert.');
+  if (manual) showToast(anyFailed ? '⚠️ Wetterdaten konnten nicht vollständig geladen werden.' : 'Wetter aktualisiert.');
+}
+
+async function refreshWeatherForSelected(manual) {
+  if (manual) {
+    await refreshHorses(App.horses, true);
+    return;
+  }
+  const horse = App.horses.find((h) => h.id === App.selectedHorseId);
+  if (!horse || !horse.location) return;
+  await refreshHorses([horse], false);
 }
 
 /** Darstellung getrennt vom Datenabruf: ein Zeichenfehler darf nie als
@@ -1565,11 +1686,13 @@ function safeRender() {
 
 function maybeAutoRefresh() {
   if (!App.settings.autoRefresh) return;
-  const horse = App.horses.find((h) => h.id === App.selectedHorseId);
-  if (!horse || !horse.location) return;
-  const cache = Storage.getWeatherCache()[horse.id];
-  const ageMinutes = cache && cache.updatedAt ? (Date.now() - cache.updatedAt) / 60000 : Infinity;
-  if (ageMinutes >= App.settings.intervalMinutes) refreshWeatherForSelected(false);
+  const due = App.horses.filter((h) => {
+    if (!h.location) return false;
+    const cache = Storage.getWeatherCache()[h.id];
+    const ageMinutes = cache && cache.updatedAt ? (Date.now() - cache.updatedAt) / 60000 : Infinity;
+    return ageMinutes >= App.settings.intervalMinutes;
+  });
+  if (due.length) refreshHorses(due, false);
 }
 
 /* =========================================================================
@@ -1587,7 +1710,11 @@ document.getElementById('btnCloseSettings').addEventListener('click', () => {
   document.getElementById('settingsModalBackdrop').classList.add('hidden');
   scheduleAutoRefresh();
 });
-document.querySelectorAll('.modal-backdrop').forEach((bd) => bd.addEventListener('click', (e) => { if (e.target === bd) bd.classList.add('hidden'); }));
+document.querySelectorAll('.modal-backdrop').forEach((bd) => bd.addEventListener('click', (e) => {
+  if (e.target !== bd) return;
+  if (bd.id === 'horseModalBackdrop') closeHorseModal();
+  else bd.classList.add('hidden');
+}));
 
 function scheduleAutoRefresh() {
   if (App.refreshTimer) clearInterval(App.refreshTimer);
@@ -1603,6 +1730,7 @@ function init() {
   App.settings = Storage.getSettings();
   renderHorseList();
   renderWetterTab();
+  switchTab('wetter');
   maybeAutoRefresh();
   scheduleAutoRefresh();
 }
