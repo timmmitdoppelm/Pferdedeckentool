@@ -33,6 +33,8 @@ const CALCULATION_CONFIG = {
     baseScore: 90, perMissingHourPenalty: 4, modelSpreadPenaltyPerDegree: 6,
     forecastHorizonPenaltyPerDay: 5, extremeWeatherPenalty: 15,
   },
+  // Gewöhnlicher Winterfrost ist keine Extremlage. Erst darunter gibt es einen Hinweis.
+  extremeColdCelsius: -15,
   relevance: { fullBelow: 10, noneAbove: 16 },
 };
 
@@ -57,11 +59,7 @@ function interpolate(anchorsRaw, x) {
   }
   return last[1];
 }
-// Kalibrierung überarbeitet (Praxisfund): sollte nur verhindern, dass starker
-// Wind bei wirklich mildem Wetter (>15°C) eine Decke auslöst, dämpfte dabei
-// aber Wind/Nässe auch noch im Bereich 6-11°C stark ab — genau dort, wo Wind
-// für die Deckenentscheidung am meisten zählt. Jetzt: volle Wirkung bereits
-// ab 10°C und darunter, Abklingen erst zwischen 10°C und 16°C.
+// Volle Wind- und Nässewirkung ab 10 °C, darüber bis 16 °C ausklingend.
 function coldRelevance(temperature) {
   const upper = CALCULATION_CONFIG.relevance.noneAbove;
   const lower = CALCULATION_CONFIG.relevance.fullBelow;
@@ -83,7 +81,17 @@ function interpolatePointAt(sortedPoints, time) {
     const a = sortedPoints[i], b = sortedPoints[i + 1];
     if (time >= a.t && time <= b.t) {
       const f = (time - a.t) / (b.t - a.t);
-      const lerp = (k) => a[k] + f * (b[k] - a[k]);
+      // Fehlende Werte bleiben fehlend. null + Zahl wird sonst zu 0 und täuscht
+      // zum Beispiel eine Regenwahrscheinlichkeit von 0 % vor.
+      const lerp = (k) => {
+        const av = a[k], bv = b[k];
+        const aOk = typeof av === 'number' && Number.isFinite(av);
+        const bOk = typeof bv === 'number' && Number.isFinite(bv);
+        if (aOk && bOk) return av + f * (bv - av);
+        if (aOk) return av;
+        if (bOk) return bv;
+        return null;
+      };
       return { t: time, temperature: lerp('temperature'), windSpeed: lerp('windSpeed'),
         windGust: lerp('windGust'), precipitation: lerp('precipitation'),
         precipitationProbability: lerp('precipitationProbability'), humidity: lerp('humidity') };
@@ -197,14 +205,9 @@ function integrateNightLoad(points, housing) {
   const meanRate = relevantHours > 0.1 ? integral / relevantHours : 0;
   return { integral, totalHours, relevantHours, meanRate };
 }
-// Asymmetrisches Kälterisiko (Nutzereinwand): eine etwas zu warme Decke
-// schadet kaum, eine 1-2h durchgestandene Kälteperiode schon. Ein reiner
-// Nacht-Durchschnitt verwässert genau das, wenn vor/nach der kalten Phase
-// mildere Stunden liegen. Diese Funktion findet stattdessen den tatsächlichen
-// Belastungs-Spitzenwert der Nacht und gewichtet ihn danach, wie lange er nah
-// an seinem Maximum (>= 85%) anhielt — eine kurze Spitze wird dadurch stark
-// abgewertet, eine echte, mehrstündige Kälteperiode schlägt voll durch,
-// unabhängig davon, wie mild der Rest der Nacht war.
+// Eine 1–2 Stunden durchgestandene Kälteperiode zählt stärker als der
+// Nacht-Durchschnitt. Der Spitzenwert wird danach gewichtet, wie lange er
+// nah an seinem Maximum (>= 85 %) anhielt.
 function findWorstSustainedWindow(points, housing, windowHours) {
   if (points.length < 2) {
     const rate = stressRateAt(points[0], housing);
@@ -263,15 +266,17 @@ function computeConfidence({ missingHours = 0, modelSpreadDegrees = 0, forecastD
   if (isExtreme) score -= cfg.extremeWeatherPenalty;
   score = clamp(Math.round(score), 5, 99);
   const level = score >= 75 ? 'high' : score >= 50 ? 'medium' : 'low';
-  return { score, level };
+  const reasons = [];
+  if (missingHours > 0) reasons.push('Für ' + missingHours + ' Stunden der Nacht fehlen Wetterdaten.');
+  if (modelSpreadDegrees >= 2) reasons.push('Die Wettermodelle weichen um etwa ' + modelSpreadDegrees.toFixed(1).replace('.', ',') + ' °C voneinander ab.');
+  if (forecastDays > 1) reasons.push('Diese Nacht liegt weiter voraus, die Prognose ist unsicherer.');
+  if (isExtreme) reasons.push('Ein schneller Temperatursturz erhöht die Unsicherheit.');
+  return { score, level, reasons };
 }
 function buildWarnings(curve, modelSpreadDegrees, isExtreme) {
   const warnings = [];
-  // Schwelle leicht angehoben (2 -> 3°C mittlere mit Streuung): bei
-  // moderater Streuung soll nicht gleichzeitig "Hoch"-Konfidenz UND diese
-  // Warnung erscheinen — das wirkte widersprüchlich (Praxisfund).
   if (modelSpreadDegrees > 3) warnings.push('Wettermodelle weichen im Schnitt um ' + modelSpreadDegrees.toFixed(1).replace('.', ',') + ' °C voneinander ab — Empfehlung mit größerer Bandbreite.');
-  if (curve.min < -5) warnings.push('Sehr niedrige Tiefsttemperatur erwartet.');
+  if (Number.isFinite(curve.min) && curve.min < CALCULATION_CONFIG.extremeColdCelsius) warnings.push('Sehr strenger Frost erwartet.');
   if (curve.maxCoolingRate > 4) warnings.push('Schneller Temperatursturz in der Nacht.');
   if (isExtreme) warnings.push('Wetterlage ungewöhnlich — Empfehlung mit erhöhter Unsicherheit.');
   return warnings;
@@ -283,7 +288,7 @@ function computeBlanketRecommendation({ hourly, sunset, sunrise, housing, horse,
       curve: { min: null, minTime: null, max: null, median: null, mean: null, durationBelow: { 10: 0, 8: 0, 6: 0, 4: 0 }, maxCoolingRate: 0 },
       windowHours: 0, weatherInsulation: 0, worstWindow: { rate: 0, peakTemperature: null, creditFactor: 0 },
       horseModifier: 0, rawInsulation: 0, blanket: { point: null, range: [0, 50] },
-      confidence: { score: 20, level: 'low' }, isExtreme: false,
+      confidence: { score: 20, level: 'low', reasons: ['Zu wenige vollständige Wetterstunden.'] }, isExtreme: false,
       warnings: ['Zu wenige vollständige Wetterstunden — Empfehlung unzuverlässig.'],
     };
   }
@@ -304,16 +309,22 @@ function computeBlanketRecommendation({ hourly, sunset, sunrise, housing, horse,
   const effectiveTemp = curve.mean + (peakTemp - curve.mean) * credit;
   const nightRelevance = coldRelevance(effectiveTemp);
   const horseMod = horseModifierSum(horse) * nightRelevance;
-  const personalOffset = Number.isFinite(Number(horse && horse.blanketOffset)) ? Number(horse.blanketOffset) : 0;
+  const personalOffset = (Number.isFinite(Number(horse && horse.blanketOffset)) ? Number(horse.blanketOffset) : 0) * nightRelevance;
   const rawInsulation = clamp(weatherInsulation + horseMod + personalOffset, 0, 350);
   // Modellstreuung senkt die Konfidenz (siehe computeConfidence) und löst ab
   // einem gewissen Grad ihre EIGENE, sachliche Warnung aus (buildWarnings),
   // zählt aber bewusst NICHT als "ungewöhnliche Wetterlage" — moderate
   // Uneinigkeit zwischen Modellen bei einer Mehrtagesprognose ist normal,
   // kein Extremwetter.
-  const isExtreme = curve.min < -5 || curve.maxCoolingRate > 4;
+  const isExtreme = curve.maxCoolingRate > 4;
   let confidence = computeConfidence({ missingHours, modelSpreadDegrees, forecastDays, isExtreme });
-  if (unreliable) confidence = { score: Math.min(confidence.score, 40), level: 'low' };
+  if (unreliable) {
+    const reasons = confidence.reasons || [];
+    if (!reasons.some((reason) => reason.includes('Wetterstunden') || reason.includes('fehlen'))) {
+      reasons.unshift('Zu wenige vollständige Wetterstunden.');
+    }
+    confidence = { score: Math.min(confidence.score, 40), level: 'low', reasons };
+  }
   const uncertaintyBoost = confidence.level === 'low' ? 12 : confidence.level === 'medium' ? 4 : 0;
   let blanket = mapToBlanketRange(rawInsulation, uncertaintyBoost);
   if (confidence.level === 'low') {
@@ -322,8 +333,19 @@ function computeBlanketRecommendation({ hourly, sunset, sunrise, housing, horse,
     const next = steps[Math.min((upperIdx < 0 ? steps.length - 1 : upperIdx) + 1, steps.length - 1)];
     blanket = { point: null, range: [blanket.range[0], Math.max(blanket.range[0], next)] };
   }
+  const warnings = buildWarnings(curve, modelSpreadDegrees, isExtreme);
+  if (unreliable) warnings.push('Zu wenige vollständige Wetterstunden für diese Nacht — Empfehlung unzuverlässig.');
   return { curve, windowHours, weatherInsulation, worstWindow, horseModifier: horseMod, rawInsulation, blanket,
-    confidence, isExtreme, warnings: buildWarnings(curve, modelSpreadDegrees, isExtreme) };
+    confidence, isExtreme, warnings };
+}
+
+function nextBlanketOffset(current, mode) {
+  const value = Number.isFinite(Number(current)) ? Number(current) : 0;
+  if (mode === 'fit') return value;
+  if (mode === 'reset') return 0;
+  if (mode === 'too-cold') return Math.min(100, value + 25);
+  if (mode === 'too-warm') return Math.max(-100, value - 25);
+  return value;
 }
 
 export {
@@ -331,5 +353,5 @@ export {
   clipToWindow, hoursBelowThreshold, analyzeTemperatureCurve, windMultiplierForHousing,
   rainMultiplier, humidityAddition, stressRateAt, integrateNightLoad, findWorstSustainedWindow,
   durationBonusGrams, horseModifierSum, mapToBlanketRange, computeConfidence, buildWarnings,
-  computeBlanketRecommendation,
+  computeBlanketRecommendation, nextBlanketOffset,
 };

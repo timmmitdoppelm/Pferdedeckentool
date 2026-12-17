@@ -1,0 +1,14 @@
+{
+  "timezone": "Europe/Berlin",
+  "utc_offset_seconds": 3600,
+  "daily": {
+    "sunset": ["2026-12-17T16:26", "2026-12-18T16:26", "2026-12-19T16:26"],
+    "sunrise": ["2026-12-17T08:12", "2026-12-18T08:13", "2026-12-19T08:14"]
+  },
+  "hourly": {
+    "time": ["2026-12-18T02:00", "2026-12-18T03:00", "2026-12-18T04:00"],
+    "temperature_2m": [1.2, null, -0.4],
+    "precipitation_probability": [null, 20, 0],
+    "wind_speed_10m": [8, 8, 9]
+  }
+}

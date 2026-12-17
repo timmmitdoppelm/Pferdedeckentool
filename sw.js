@@ -1,17 +1,18 @@
-const CACHE = 'stalllaterne-v3';
+const CACHE = 'stalllaterne-v4';
 const ASSETS = [
-  '/',
-  '/index.html',
-  '/css/app.css',
-  '/js/ui.js',
-  '/js/engine.js',
-  '/js/storage.js',
-  '/js/geo.js',
-  '/js/weather.js',
-  '/fonts/inter-latin.woff2',
-  '/fonts/fraunces-latin.woff2',
-  '/manifest.webmanifest',
-  '/icon.svg',
+  './',
+  './index.html',
+  './css/app.css',
+  './js/ui.js',
+  './js/engine.js',
+  './js/storage.js',
+  './js/geo.js',
+  './js/weather.js',
+  './js/html.js',
+  './fonts/inter-latin.woff2',
+  './fonts/fraunces-latin.woff2',
+  './manifest.webmanifest',
+  './icon.svg',
 ];
 
 self.addEventListener('install', (event) => {
@@ -41,8 +42,7 @@ self.addEventListener('fetch', (event) => {
       const cached = await caches.match(event.request);
       if (cached) return cached;
       if (event.request.mode === 'navigate') {
-        const home = await caches.match('/index.html');
-        if (home) return home;
+        return (await caches.match('./index.html')) || (await caches.match('./'));
       }
       throw err;
     }

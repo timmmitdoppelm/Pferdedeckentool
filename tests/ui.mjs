@@ -190,6 +190,29 @@ try {
   }
 
   {
+    const page = await browser.newPage({ viewport: mobile });
+    await page.addInitScript(() => {
+      const horse = { id: 'h_luna', name: 'Luna', housing: 'paddock', clipping: 'none', coat: 'low', ageGroup: 'adult', bodyCondition: 'normal', sensitivity: 'normal', location: { latitude: 49.14, longitude: 9.21, displayName: 'Stall', shortName: 'Stall' } };
+      const night = { blanket: { point: null, range: [150, 200] }, confidence: { level: 'low', score: 40, reasons: ['Für 9 Stunden der Nacht fehlen Wetterdaten.'] }, warnings: [], curve: { min: -3, mean: 0, max: 2, median: 0, maxCoolingRate: 0 }, rawInsulation: 170 };
+      const raw = { sunset: Date.now() - 3600000, sunrise: Date.now() + 8 * 3600000, minActualNight: -3, minApparentNight: -5, maxWindNight: 10, precipProbNight: null, chartPoints: [{ t: Date.now(), temperature: -1, apparentTemperature: -3 }, { t: Date.now() + 3600000, temperature: -3, apparentTemperature: -5 }] };
+      localStorage.setItem('pd_horses', JSON.stringify([horse]));
+      localStorage.setItem('pd_selectedHorseId', JSON.stringify(horse.id));
+      localStorage.setItem('pd_settings', JSON.stringify({ autoRefresh: false, intervalMinutes: 30 }));
+      localStorage.setItem('pd_weatherCache', JSON.stringify({ h_luna: { updatedAt: Date.now(), failed: false, result: night, rawWeather: raw, nights: [{ sunset: raw.sunset, sunrise: raw.sunrise, result: night, rawWeather: raw }] } }));
+    });
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    const grams = page.locator('.hero__grams');
+    const fit = await grams.evaluate((el) => getComputedStyle(el).whiteSpace === 'nowrap' && el.scrollWidth <= el.clientWidth + 1);
+    check('Spanne in der Hero-Karte bleibt in einer Zeile', fit, await grams.innerText());
+    check('Niedrige Konfidenz nennt den Grund', (await page.locator('.confidence-why').innerText()).includes('fehlen'));
+    await page.locator('#tab-wetter').focus();
+    await page.keyboard.press('ArrowRight');
+    const selected = await page.locator('#tab-pferde').getAttribute('aria-selected');
+    check('Pfeil rechts wechselt den Tab', selected === 'true', selected);
+    await page.close();
+  }
+
+  {
     const page = await browser.newPage({ viewport: desktop });
     await page.addInitScript(() => {
       localStorage.setItem('pd_horses', '{kaputt');
