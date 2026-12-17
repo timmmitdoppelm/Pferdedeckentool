@@ -213,6 +213,66 @@ try {
   }
 
   {
+    const legacyHorse = {
+      id: 'h_alma',
+      name: 'Alma',
+      location: { displayName: 'Stall am Waldrand', shortName: 'Stall', latitude: 49.1427, longitude: 9.2109 },
+      housing: 'paddock',
+      clipping: 'none',
+      coat: 'low',
+      ageGroup: 'adult',
+      bodyCondition: 'normal',
+      sensitivity: 'normal',
+      notes: 'Mag keine nassen Decken',
+      createdAt: '2026-10-04T08:00:00.000Z',
+      updatedAt: '2026-10-04T08:00:00.000Z',
+    };
+    const legacyJson = JSON.stringify([legacyHorse]);
+    const legacyCache = {
+      h_alma: {
+        updatedAt: Date.now() - 60000,
+        failed: false,
+        result: {
+          blanket: { point: 100, range: [100, 100] },
+          confidence: { level: 'high', score: 90 },
+          curve: { min: 3, mean: 4, max: 6, median: 4, maxCoolingRate: 0 },
+          rawInsulation: 100,
+        },
+        rawWeather: {
+          sunset: Date.now() - 3600000,
+          sunrise: Date.now() + 8 * 3600000,
+          minActualNight: 3,
+          minApparentNight: 1,
+          maxWindNight: 8,
+          precipProbNight: 0,
+          chartPoints: [{ t: Date.now(), temperature: 3, apparentTemperature: 1 }, { t: Date.now() + 3600000, temperature: 2, apparentTemperature: 0 }],
+        },
+      },
+    };
+    for (const [label, viewport] of [['desktop', desktop], ['handy', mobile]]) {
+      const page = await browser.newPage({ viewport });
+      const errors = [];
+      page.on('pageerror', (err) => errors.push(String(err)));
+      await page.goto(url, { waitUntil: 'domcontentloaded' });
+      await page.evaluate(({ horses, cache }) => {
+        localStorage.setItem('pd_horses', horses);
+        localStorage.setItem('pd_selectedHorseId', JSON.stringify('h_alma'));
+        localStorage.setItem('pd_settings', JSON.stringify({ autoRefresh: false, intervalMinutes: 30 }));
+        localStorage.setItem('pd_weatherCache', JSON.stringify(cache));
+      }, { horses: legacyJson, cache: legacyCache });
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      const stored = await page.evaluate(() => localStorage.getItem('pd_horses'));
+      check(label + ': vorhandenes Profil bleibt bytegleich', stored === legacyJson, stored);
+      check(label + ': Alma und 100 g ohne neues Anlegen', (await page.locator('#view-wetter').innerText()).includes('Alma') && (await page.locator('.hero__grams').innerText()).includes('100'), await page.locator('#view-wetter').innerText());
+      check(label + ': altes Profil ohne Seitenfehler', errors.length === 0, errors.join(' | '));
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      check(label + ': altes Profil ohne horizontales Überlaufen', overflow <= 1, String(overflow));
+      await page.screenshot({ path: `/tmp/stall-legacy-${label}.png`, fullPage: true });
+      await page.close();
+    }
+  }
+
+  {
     const page = await browser.newPage({ viewport: desktop });
     await page.addInitScript(() => {
       localStorage.setItem('pd_horses', '{kaputt');
