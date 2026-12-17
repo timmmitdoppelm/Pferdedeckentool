@@ -1,0 +1,189 @@
+import { computeBlanketRecommendation } from './engine.js';
+
+const FULL_FIELDS = 'temperature_2m,apparent_temperature,precipitation,precipitation_probability,rain,snowfall,wind_speed_10m,wind_gusts_10m,relative_humidity_2m,cloud_cover,dew_point_2m,weather_code';
+const MINIMAL_FIELDS = 'temperature_2m,apparent_temperature,precipitation,precipitation_probability,wind_speed_10m,wind_gusts_10m,relative_humidity_2m';
+
+export function forecastSearchParams(lat, lon, fields, models) {
+  const params = new URLSearchParams({
+    latitude: String(lat), longitude: String(lon), hourly: fields,
+    daily: 'sunrise,sunset', timezone: 'auto', forecast_days: '5', past_days: '1',
+    wind_speed_unit: 'kmh', cell_selection: 'nearest',
+  });
+  if (models) params.set('models', models);
+  return params;
+}
+
+async function fetchWithRetry(url, attempts = 2, delayMs = 700) {
+  let lastErr;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const res = await fetch(url);
+      if (res.ok || res.status === 400 || i === attempts - 1) return res;
+      lastErr = new Error('HTTP ' + res.status);
+    } catch (e) { lastErr = e; }
+    await new Promise((r) => setTimeout(r, delayMs));
+  }
+  throw lastErr;
+}
+
+export const WeatherAPI = {
+  async getForecast(lat, lon) {
+    async function attempt(fields, models) {
+      const params = forecastSearchParams(lat, lon, fields, models);
+      const res = await fetchWithRetry('https://api.open-meteo.com/v1/forecast?' + params.toString());
+      if (!res.ok) {
+        let reason = 'HTTP ' + res.status;
+        try { const body = await res.json(); if (body && body.reason) reason = body.reason; } catch (e) { /* Antwort war kein JSON */ }
+        throw new Error('Open-Meteo: ' + reason);
+      }
+      return res.json();
+    }
+    try {
+      return await attempt(FULL_FIELDS, 'icon_seamless');
+    } catch (errFull) {
+      console.warn('Vollständige Wetterabfrage fehlgeschlagen, versuche reduzierten Feldsatz:', errFull.message);
+      try {
+        return await attempt(MINIMAL_FIELDS, 'icon_seamless');
+      } catch (errMinimal) {
+        console.warn('Auch mit ICON fehlgeschlagen, letzter Versuch ohne Modellvorgabe (best_match):', errMinimal.message);
+        return await attempt(MINIMAL_FIELDS, null);
+      }
+    }
+  },
+  async getModelSpread(lat, lon) {
+    const params = new URLSearchParams({
+      latitude: String(lat), longitude: String(lon), hourly: 'temperature_2m',
+      models: 'icon_seamless,gfs_seamless,ecmwf_ifs025', timezone: 'auto', forecast_days: '5', past_days: '1', cell_selection: 'nearest',
+    });
+    const res = await fetch('https://api.open-meteo.com/v1/forecast?' + params.toString());
+    if (!res.ok) return null;
+    return res.json();
+  },
+};
+
+export function parseMeteoTime(iso, offsetSeconds) {
+  if (iso == null) return NaN;
+  const s = String(iso);
+  if (/[zZ]$/.test(s) || /[+-]\d{2}:\d{2}$/.test(s) || /[+-]\d{4}$/.test(s)) return new Date(s).getTime();
+  const off = Number(offsetSeconds);
+  if (!Number.isFinite(off)) return new Date(s).getTime();
+  const sign = off >= 0 ? '+' : '-';
+  const abs = Math.abs(Math.trunc(off));
+  const hh = String(Math.floor(abs / 3600)).padStart(2, '0');
+  const mm = String(Math.floor((abs % 3600) / 60)).padStart(2, '0');
+  return new Date(s + sign + hh + ':' + mm).getTime();
+}
+
+function finiteAt(arr, i) {
+  if (!arr) return null;
+  const v = arr[i];
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function finiteMax(values, fallback = 0) {
+  const nums = values.filter((v) => typeof v === 'number' && Number.isFinite(v));
+  return nums.length ? Math.max(...nums) : fallback;
+}
+
+function finiteMin(values) {
+  const nums = values.filter((v) => typeof v === 'number' && Number.isFinite(v));
+  return nums.length ? Math.min(...nums) : null;
+}
+
+export const WeatherNormalizer = {
+  normalizeOpenMeteo(data) {
+    const h = (data && data.hourly) || {};
+    const offset = data && data.utc_offset_seconds;
+    const times = h.time || [];
+    const out = [];
+    let droppedHours = 0;
+    for (let i = 0; i < times.length; i++) {
+      const temperature = finiteAt(h.temperature_2m, i);
+      if (temperature == null) { droppedHours++; continue; }
+      const wind = finiteAt(h.wind_speed_10m, i);
+      out.push({
+        t: parseMeteoTime(times[i], offset),
+        temperature,
+        apparentTemperature: finiteAt(h.apparent_temperature, i) ?? temperature,
+        precipitation: finiteAt(h.precipitation, i) ?? 0,
+        precipitationProbability: finiteAt(h.precipitation_probability, i),
+        windSpeed: wind ?? 0,
+        windGust: finiteAt(h.wind_gusts_10m, i) ?? wind ?? 0,
+        humidity: finiteAt(h.relative_humidity_2m, i),
+        cloudCover: finiteAt(h.cloud_cover, i),
+        dewPoint: finiteAt(h.dew_point_2m, i),
+        weatherCode: finiteAt(h.weather_code, i),
+      });
+    }
+    out.droppedHours = droppedHours;
+    return out;
+  },
+  findNights(data, count = 3) {
+    const offset = data.utc_offset_seconds;
+    const sunsetsRaw = (data.daily.sunset || []).map((x) => parseMeteoTime(x, offset));
+    const sunrisesRaw = (data.daily.sunrise || []).map((x) => parseMeteoTime(x, offset));
+    const nights = [];
+    for (let i = 0; i < sunsetsRaw.length; i++) {
+      if (sunrisesRaw[i + 1] !== undefined && Number.isFinite(sunsetsRaw[i]) && Number.isFinite(sunrisesRaw[i + 1])) {
+        nights.push({ sunset: sunsetsRaw[i], sunrise: sunrisesRaw[i + 1] });
+      }
+    }
+    const start = nights.findIndex((n) => Date.now() <= n.sunrise + 3600000);
+    return nights.slice(start < 0 ? Math.max(0, nights.length - 1) : start).slice(0, count);
+  },
+  computeModelSpreadDegrees(spreadData, sunset, sunrise) {
+    if (!spreadData || !spreadData.hourly) return 0;
+    const h = spreadData.hourly;
+    const keys = Object.keys(h).filter((k) => k.startsWith('temperature_2m'));
+    if (keys.length < 2) return 0;
+    const offset = spreadData.utc_offset_seconds;
+    const spreads = [];
+    for (let i = 0; i < h.time.length; i++) {
+      const t = parseMeteoTime(h.time[i], offset);
+      if (t < sunset - 2 * 3600000 || t > sunrise + 3600000) continue;
+      const vals = keys.map((k) => h[k][i]).filter((v) => typeof v === 'number' && Number.isFinite(v));
+      if (vals.length < 2) continue;
+      spreads.push(Math.max(...vals) - Math.min(...vals));
+    }
+    if (spreads.length === 0) return 0;
+    return spreads.reduce((s, v) => s + v, 0) / spreads.length;
+  },
+};
+
+const MIN_NIGHT_POINTS = 4;
+
+export async function loadHorseWeather(horse) {
+  const [forecastRaw, spreadRaw] = await Promise.all([
+    WeatherAPI.getForecast(horse.location.latitude, horse.location.longitude),
+    WeatherAPI.getModelSpread(horse.location.latitude, horse.location.longitude).catch(() => null),
+  ]);
+  const hourly = WeatherNormalizer.normalizeOpenMeteo(forecastRaw);
+  const nightBounds = WeatherNormalizer.findNights(forecastRaw, 3);
+  if (nightBounds.length === 0) throw new Error('Keine Sonnenauf-/-untergangszeiten in den Wetterdaten.');
+  const nights = nightBounds.map((nb, idx) => {
+    const { sunset, sunrise } = nb;
+    const modelSpreadDegrees = WeatherNormalizer.computeModelSpreadDegrees(spreadRaw, sunset, sunrise);
+    const nightPts = hourly.filter((p) => p.t >= sunset - 2 * 3600000 && p.t <= sunrise + 3600000 && Number.isFinite(p.temperature));
+    const unreliable = nightPts.length < MIN_NIGHT_POINTS;
+    const result = computeBlanketRecommendation({
+      hourly, sunset, sunrise, housing: horse.housing, horse, modelSpreadDegrees, forecastDays: idx + 1, unreliable,
+    });
+    if (unreliable) {
+      result.warnings = [...result.warnings, 'Zu wenige vollständige Wetterstunden für diese Nacht — Empfehlung unzuverlässig.'];
+    }
+    const probs = nightPts.map((p) => p.precipitationProbability);
+    const rawWeather = {
+      maxWindNight: finiteMax(nightPts.map((p) => p.windSpeed)),
+      maxGustNight: finiteMax(nightPts.map((p) => p.windGust)),
+      precipProbNight: probs.some((v) => typeof v === 'number') ? finiteMax(probs, null) : null,
+      minActualNight: finiteMin(nightPts.map((p) => p.temperature)),
+      minApparentNight: finiteMin(nightPts.map((p) => p.apparentTemperature)),
+      chartPoints: nightPts,
+      sunset, sunrise, modelSpreadDegrees,
+      unreliable,
+      droppedHours: hourly.droppedHours || 0,
+    };
+    return { sunset, sunrise, result, rawWeather };
+  });
+  return { result: nights[0].result, rawWeather: nights[0].rawWeather, nights, updatedAt: Date.now(), failed: false };
+}
