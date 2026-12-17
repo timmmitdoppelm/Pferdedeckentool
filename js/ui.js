@@ -97,10 +97,11 @@ function renderHorseList() {
     const cache = AppStorage.getWeatherCache()[horse.id];
     let valueText = '—';
     let accent = '';
-    if (cache && cache.result) {
+    if (cache && cache.result && cache.result.blanket) {
       const b = cache.result.blanket;
-      valueText = b.point !== null ? b.point + ' g' : b.range[0] + '–' + b.range[1] + ' g';
-      accent = cache.result.confidence.level === 'low' ? 'row--accent-ember' : (b.point === 0 && b.range[1] === 0 ? 'row--accent-moss' : 'row--accent-straw');
+      valueText = fmtBlanket(b);
+      const level = cache.result.confidence && cache.result.confidence.level;
+      accent = level === 'low' ? 'row--accent-ember' : (b.point === 0 && b.range && b.range[1] === 0 ? 'row--accent-moss' : 'row--accent-straw');
     }
     const row = document.createElement('div');
     row.className = 'row ' + accent;
@@ -209,10 +210,12 @@ document.getElementById('btnUseGeo').addEventListener('click', () => {
   }, { enableHighAccuracy: true, timeout: 10000 });
 });
 
-function getSegValue(field) {
+function getSegValue(field, previous) {
   const seg = document.querySelector('#horseForm .seg[data-field="' + field + '"]');
   const active = seg.querySelector('button.active');
-  return active ? active.dataset.value : seg.querySelector('button').dataset.value;
+  if (active) return active.dataset.value;
+  if (previous && typeof previous[field] === 'string' && previous[field]) return previous[field];
+  return seg.querySelector('button').dataset.value;
 }
 
 document.getElementById('horseForm').addEventListener('submit', (e) => {
@@ -238,12 +241,12 @@ document.getElementById('horseForm').addEventListener('submit', (e) => {
     ...(previous || {}),
     id: App.editingHorseId || uid(),
     name, location,
-    housing: getSegValue('housing'),
-    clipping: getSegValue('clipping'),
-    coat: getSegValue('coat'),
-    ageGroup: getSegValue('ageGroup'),
-    bodyCondition: getSegValue('bodyCondition'),
-    sensitivity: getSegValue('sensitivity'),
+    housing: getSegValue('housing', previous),
+    clipping: getSegValue('clipping', previous),
+    coat: getSegValue('coat', previous),
+    ageGroup: getSegValue('ageGroup', previous),
+    bodyCondition: getSegValue('bodyCondition', previous),
+    sensitivity: getSegValue('sensitivity', previous),
     notes: document.getElementById('hNotes').value.trim(),
     updatedAt: now,
     createdAt: previous ? previous.createdAt : now,
@@ -361,14 +364,20 @@ function getSelectedNight(cache) {
   if (cache && cache.nights && cache.nights.length) return cache.nights[Math.min(App.nightIdx, cache.nights.length - 1)];
   return cache && cache.result ? { sunset: cache.rawWeather && cache.rawWeather.sunset, sunrise: cache.rawWeather && cache.rawWeather.sunrise, result: cache.result, rawWeather: cache.rawWeather } : null;
 }
-function fmtBlanket(b) { return b.point !== null ? b.point + ' g' : b.range[0] + '–' + b.range[1] + ' g'; }
+function fmtBlanket(b) {
+  if (!b) return '—';
+  if (b.point != null) return b.point + ' g';
+  if (b.range) return b.range[0] + '–' + b.range[1] + ' g';
+  return '—';
+}
 
 function renderNightList(cache) {
   if (!cache.nights || cache.nights.length < 2) return '';
   let h = '<h3 style="margin:18px 0 10px;font-size:1.05rem;">Die nächsten Nächte</h3>';
   cache.nights.forEach((n, i) => {
     const r = n.result, w = n.rawWeather;
-    const accent = r.confidence.level === 'low' ? 'row--accent-ember' : (r.blanket.range[1] === 0 ? 'row--accent-moss' : 'row--accent-straw');
+    if (!r || !r.blanket || !r.confidence || !w) return;
+    const accent = r.confidence.level === 'low' ? 'row--accent-ember' : (r.blanket.range && r.blanket.range[1] === 0 ? 'row--accent-moss' : 'row--accent-straw');
     const dot = { high: '🟢', medium: '🟡', low: '🔴' }[r.confidence.level];
     h += '<div class="row ' + accent + '" data-night="' + i + '" style="' + (i === App.nightIdx ? 'background:var(--dusk-2);outline:1px solid var(--straw);' : '') + '">' +
       '<div class="row__main">' +
@@ -394,25 +403,24 @@ function renderResultBlock(horse, cache) {
       (cache.updatedAt ? 'Letzte erfolgreiche Aktualisierung: ' + fmtTime(cache.updatedAt) : 'Es liegen noch keine Wetterdaten vor.') +
       (cache.errorMessage ? '<br><span class="subtle">Fehlerdetail: ' + escapeHtml(cache.errorMessage) + '</span>' : '') + '</div>';
   }
-  if (!cache || !cache.result) {
+  const night = cache && cache.result ? getSelectedNight(cache) : null;
+  const r = night && night.result;
+  if (!cache || !r || !r.blanket || !r.confidence || !r.curve) {
     html += '<div class="empty"><span class="ic">🔄</span>Lade Wetterdaten für die kommende Nacht ...</div>';
     html += '<button class="btn ghost" id="btnRefreshWeather" type="button">🔄 Wetter aktualisieren</button>';
     return html;
   }
-
-  const night = getSelectedNight(cache);
-  const r = night.result;
   const rawW = night.rawWeather;
   const b = r.blanket;
-  const gramsText = b.point !== null ? b.point : (b.range[0] + '–' + b.range[1]);
-  const gramsClass = b.point === null ? 'hero__grams is-range' : 'hero__grams';
+  const gramsText = b.point != null ? b.point : (b.range ? b.range[0] + '–' + b.range[1] : '—');
+  const gramsClass = b.point == null && b.range ? 'hero__grams is-range' : 'hero__grams';
   const moon = moonPhase(night.sunset ? new Date(night.sunset) : new Date());
 
   if (stale) html += '<div class="stale-banner">⚠️ Diese Daten sind möglicherweise veraltet (Stand: ' + fmtTime(cache.updatedAt) + ').</div>';
   if (failed) html += '<div class="stale-banner">⚠️ Letzte Aktualisierung fehlgeschlagen — es werden die zuletzt erfolgreich geladenen Daten angezeigt.' +
     (cache.errorMessage ? '<br><span class="subtle">Fehlerdetail: ' + escapeHtml(cache.errorMessage) + '</span>' : '') + '</div>';
 
-  r.warnings.forEach((w) => { html += '<div class="warning-banner">⚠️ ' + escapeHtml(w) + '</div>'; });
+  (Array.isArray(r.warnings) ? r.warnings : []).forEach((w) => { html += '<div class="warning-banner">⚠️ ' + escapeHtml(w) + '</div>'; });
 
   html += '<div class="hero">' +
     '<div class="hero__eyebrow">' + (night.sunset ? nightLabel(night.sunset) + ' · ' + fmtNightDate(night.sunset, night.sunrise) : 'Heute Nacht') + '</div>' +
@@ -424,7 +432,7 @@ function renderResultBlock(horse, cache) {
   html += '<div class="hero__chips">' +
     '<div class="chip"><span class="lab">🌡️ Tatsächlich</span>' + fmtTemp(r.curve.min) + '</div>' +
     (rawW ? '<div class="chip"><span class="lab">🥶 Gefühlt</span>' + fmtTemp(rawW.minApparentNight) + '</div>' : '') +
-    '<div class="chip"><span class="lab">🏠</span>' + HOUSING_LABEL[horse.housing] + '</div>' +
+    '<div class="chip"><span class="lab">🏠</span>' + (HOUSING_LABEL[horse.housing] || 'Haltungsform prüfen') + '</div>' +
     '<div class="chip"><span class="lab">🌙</span>' + moon.icon + ' ' + moon.name + '</div>' +
   '</div>';
 

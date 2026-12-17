@@ -142,6 +142,7 @@ function analyzeTemperatureCurve(points) {
   return { min: minVal, minTime, max, median, mean, durationBelow, maxCoolingRate };
 }
 function windMultiplierForHousing(housing) {
+  if (housing == null || housing === '') return CALCULATION_CONFIG.housingWindMultiplier.paddock;
   const m = CALCULATION_CONFIG.housingWindMultiplier[housing];
   if (m === undefined) throw new Error('Unbekannte Haltungsform: ' + housing);
   return m;

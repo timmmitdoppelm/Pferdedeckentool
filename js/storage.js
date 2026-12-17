@@ -26,41 +26,39 @@ function textField(value, max) {
   return value.trim().slice(0, max);
 }
 
+export const PROFILE_DEFAULTS = {
+  housing: 'paddock', clipping: 'none', coat: 'normal', ageGroup: 'adult', bodyCondition: 'normal', sensitivity: 'normal',
+};
+
 export function sanitizeImportedHorse(horse) {
   if (!horse || typeof horse !== 'object') return null;
   if (typeof horse.id !== 'string' || !HORSE_ID.test(horse.id)) return null;
   const name = textField(horse.name, 80);
   if (!name) return null;
+  const clean = { id: horse.id, name };
   for (const [field, allowed] of Object.entries(CHOICES)) {
+    if (horse[field] == null || horse[field] === '') continue;
     if (!allowed.includes(horse[field])) return null;
+    clean[field] = horse[field];
   }
-  let location = null;
-  if (horse.location != null) {
-    if (typeof horse.location !== 'object') return null;
-    const lat = Number(horse.location.latitude);
-    const lon = Number(horse.location.longitude);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
-    location = {
-      displayName: textField(horse.location.displayName, 200),
-      shortName: textField(horse.location.shortName, 80),
-      latitude: lat,
-      longitude: lon,
-    };
+  if ('location' in horse) {
+    if (horse.location == null) clean.location = null;
+    else {
+      if (typeof horse.location !== 'object') return null;
+      const lat = Number(horse.location.latitude);
+      const lon = Number(horse.location.longitude);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+      clean.location = {
+        displayName: textField(horse.location.displayName, 200),
+        shortName: textField(horse.location.shortName, 80),
+        latitude: lat,
+        longitude: lon,
+      };
+    }
   }
-  const clean = {
-    id: horse.id,
-    name,
-    location,
-    housing: horse.housing,
-    clipping: horse.clipping,
-    coat: horse.coat,
-    ageGroup: horse.ageGroup,
-    bodyCondition: horse.bodyCondition,
-    sensitivity: horse.sensitivity,
-    notes: textField(horse.notes, 500),
-    createdAt: textField(horse.createdAt, 40) || new Date().toISOString(),
-    updatedAt: textField(horse.updatedAt, 40) || new Date().toISOString(),
-  };
+  if ('notes' in horse) clean.notes = textField(horse.notes, 500);
+  if ('createdAt' in horse) clean.createdAt = textField(horse.createdAt, 40);
+  if ('updatedAt' in horse) clean.updatedAt = textField(horse.updatedAt, 40);
   const offset = Number(horse.blanketOffset);
   if (Number.isFinite(offset)) clean.blanketOffset = Math.max(-100, Math.min(100, offset));
   return clean;
@@ -142,7 +140,9 @@ export const AppStorage = {
     const byId = new Map(this.getHorses().map((h) => [h.id, h]));
     for (const horse of accepted) {
       const prev = byId.get(horse.id) || {};
-      byId.set(horse.id, { ...prev, ...horse });
+      const mergedHorse = { ...PROFILE_DEFAULTS, ...prev, ...horse };
+      if (!mergedHorse.createdAt) mergedHorse.createdAt = new Date().toISOString();
+      byId.set(horse.id, mergedHorse);
     }
     const merged = [...byId.values()];
     if (!this.saveHorses(merged)) return { ok: false, message: SAVE_FAILED_MESSAGE };
