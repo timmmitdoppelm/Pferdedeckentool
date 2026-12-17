@@ -13,14 +13,38 @@ export function forecastSearchParams(lat, lon, fields, models) {
   return params;
 }
 
+export const FETCH_TIMEOUT_MS = 12000;
+
+export async function fetchWithTimeout(url, ms = FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      try { controller.abort(); } catch (e) { /* Abbruch ist nur zusätzlich. */ }
+      reject(new Error('Zeitüberschreitung'));
+    }, ms);
+  });
+  try {
+    return await Promise.race([fetch(url, { signal: controller.signal }), timeout]);
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw new Error('Zeitüberschreitung');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchWithRetry(url, attempts = 2, delayMs = 700) {
   let lastErr;
   for (let i = 0; i < attempts; i++) {
     try {
-      const res = await fetch(url);
+      const res = await fetchWithTimeout(url);
       if (res.ok || res.status === 400 || i === attempts - 1) return res;
       lastErr = new Error('HTTP ' + res.status);
-    } catch (e) { lastErr = e; }
+    } catch (e) {
+      lastErr = e;
+      if (e && e.message === 'Zeitüberschreitung') break;
+    }
     await new Promise((r) => setTimeout(r, delayMs));
   }
   throw lastErr;
@@ -55,16 +79,44 @@ export const WeatherAPI = {
       latitude: String(lat), longitude: String(lon), hourly: 'temperature_2m',
       models: 'icon_seamless,gfs_seamless,ecmwf_ifs025', timezone: 'auto', forecast_days: '5', past_days: '1', cell_selection: 'nearest',
     });
-    const res = await fetch('https://api.open-meteo.com/v1/forecast?' + params.toString());
+    const res = await fetchWithTimeout('https://api.open-meteo.com/v1/forecast?' + params.toString());
     if (!res.ok) return null;
     return res.json();
   },
 };
 
-export function parseMeteoTime(iso, offsetSeconds) {
+function zoneOffsetMs(utcMs, timeZone) {
+  const dtf = new Intl.DateTimeFormat('en-US', {
+    timeZone, hourCycle: 'h23',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+  const parts = Object.fromEntries(dtf.formatToParts(new Date(utcMs)).map((p) => [p.type, p.value]));
+  const hour = parts.hour === '24' ? 0 : Number(parts.hour);
+  const asUTC = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), hour, Number(parts.minute), Number(parts.second));
+  return asUTC - utcMs;
+}
+
+function zonedLocalToUtc(iso, timeZone) {
+  const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!m || !timeZone) return NaN;
+  const utcGuess = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] || 0));
+  try {
+    const corrected = utcGuess - zoneOffsetMs(utcGuess, timeZone);
+    return utcGuess - zoneOffsetMs(corrected, timeZone);
+  } catch (e) {
+    return NaN;
+  }
+}
+
+export function parseMeteoTime(iso, offsetSeconds, timeZone) {
   if (iso == null) return NaN;
   const s = String(iso);
   if (/[zZ]$/.test(s) || /[+-]\d{2}:\d{2}$/.test(s) || /[+-]\d{4}$/.test(s)) return new Date(s).getTime();
+  if (timeZone) {
+    const zoned = zonedLocalToUtc(s, timeZone);
+    if (Number.isFinite(zoned)) return zoned;
+  }
   const off = Number(offsetSeconds);
   if (!Number.isFinite(off)) return new Date(s).getTime();
   const sign = off >= 0 ? '+' : '-';
@@ -102,7 +154,7 @@ export const WeatherNormalizer = {
       if (temperature == null) { droppedHours++; continue; }
       const wind = finiteAt(h.wind_speed_10m, i);
       out.push({
-        t: parseMeteoTime(times[i], offset),
+        t: parseMeteoTime(times[i], offset, data && data.timezone),
         temperature,
         apparentTemperature: finiteAt(h.apparent_temperature, i) ?? temperature,
         precipitation: finiteAt(h.precipitation, i) ?? 0,
@@ -118,17 +170,17 @@ export const WeatherNormalizer = {
     out.droppedHours = droppedHours;
     return out;
   },
-  findNights(data, count = 3) {
+  findNights(data, count = 3, now = Date.now()) {
     const offset = data.utc_offset_seconds;
-    const sunsetsRaw = (data.daily.sunset || []).map((x) => parseMeteoTime(x, offset));
-    const sunrisesRaw = (data.daily.sunrise || []).map((x) => parseMeteoTime(x, offset));
+    const sunsetsRaw = (data.daily.sunset || []).map((x) => parseMeteoTime(x, offset, data.timezone));
+    const sunrisesRaw = (data.daily.sunrise || []).map((x) => parseMeteoTime(x, offset, data.timezone));
     const nights = [];
     for (let i = 0; i < sunsetsRaw.length; i++) {
       if (sunrisesRaw[i + 1] !== undefined && Number.isFinite(sunsetsRaw[i]) && Number.isFinite(sunrisesRaw[i + 1])) {
         nights.push({ sunset: sunsetsRaw[i], sunrise: sunrisesRaw[i + 1] });
       }
     }
-    const start = nights.findIndex((n) => Date.now() <= n.sunrise + 3600000);
+    const start = nights.findIndex((n) => now <= n.sunrise + 3600000);
     return nights.slice(start < 0 ? Math.max(0, nights.length - 1) : start).slice(0, count);
   },
   computeModelSpreadDegrees(spreadData, sunset, sunrise) {
@@ -139,7 +191,7 @@ export const WeatherNormalizer = {
     const offset = spreadData.utc_offset_seconds;
     const spreads = [];
     for (let i = 0; i < h.time.length; i++) {
-      const t = parseMeteoTime(h.time[i], offset);
+      const t = parseMeteoTime(h.time[i], offset, spreadData.timezone);
       if (t < sunset - 2 * 3600000 || t > sunrise + 3600000) continue;
       const vals = keys.map((k) => h[k][i]).filter((v) => typeof v === 'number' && Number.isFinite(v));
       if (vals.length < 2) continue;
@@ -168,9 +220,6 @@ export async function loadHorseWeather(horse) {
     const result = computeBlanketRecommendation({
       hourly, sunset, sunrise, housing: horse.housing, horse, modelSpreadDegrees, forecastDays: idx + 1, unreliable,
     });
-    if (unreliable) {
-      result.warnings = [...result.warnings, 'Zu wenige vollständige Wetterstunden für diese Nacht — Empfehlung unzuverlässig.'];
-    }
     const probs = nightPts.map((p) => p.precipitationProbability);
     const rawWeather = {
       maxWindNight: finiteMax(nightPts.map((p) => p.windSpeed)),

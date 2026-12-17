@@ -1,4 +1,4 @@
-import { computeBlanketRecommendation, mapToBlanketRange, rainMultiplier } from '../js/engine.js';
+import { computeBlanketRecommendation, computeConfidence, interpolatePointAt, mapToBlanketRange, nextBlanketOffset, rainMultiplier } from '../js/engine.js';
 import { parseMeteoTime, WeatherNormalizer, forecastSearchParams } from '../js/weather.js';
 import { AppStorage } from '../js/storage.js';
 
@@ -83,11 +83,35 @@ export function runCalculationTests() {
     const blocked = AppStorage.saveHorses([{ id: 'h1', name: 'Weg' }]);
     localStorage.fail = false;
     assert('TEST AA: voller Speicher liefert false und behält Luna', blocked === false && AppStorage.getHorses()[0].name === 'Luna', JSON.stringify(AppStorage.getHorses()));
-    const imported = AppStorage.importBundle({ app: 'stalllaterne', version: 1, horses: [{ id: 'h2', name: 'Nino' }] });
+    const validNino = { id: 'h2', name: 'Nino', housing: 'paddock', clipping: 'none', coat: 'high', ageGroup: 'senior', bodyCondition: 'normal', sensitivity: 'normal' };
+    const imported = AppStorage.importBundle({ app: 'stalllaterne', version: 1, horses: [validNino] });
     const names = AppStorage.getHorses().map((h) => h.name).sort().join(',');
     assert('TEST AB: Import ergänzt und löscht kein vorhandenes Pferd', imported.ok === true && names === 'Luna,Nino', names);
     const rejected = AppStorage.importBundle({ app: 'andere', horses: [] });
     assert('TEST AC: ungültiger Import schreibt nicht', rejected.ok === false && AppStorage.getHorses().length === 2, rejected.message);
+    const warmHours = [h(0, 18, 5), h(5, 18, 5), h(10, 18, 5)];
+    const warmBase = baseHorse({ coat: 'normal' });
+    const warm0 = computeBlanketRecommendation({ hourly: warmHours, sunset, sunrise, housing: 'paddock', horse: { ...warmBase, blanketOffset: 0 } });
+    const warm100 = computeBlanketRecommendation({ hourly: warmHours, sunset, sunrise, housing: 'paddock', horse: { ...warmBase, blanketOffset: 100 } });
+    assert('TEST AD: persönlicher Offset wirkt bei 18 °C nicht', warm100.rawInsulation === warm0.rawInsulation && warm100.blanket.point !== 100, warm0.rawInsulation.toFixed(1) + ' vs ' + warm100.rawInsulation.toFixed(1));
+    const frostHours = [];
+    for (let hr = -2; hr <= 11; hr++) frostHours.push(h(hr, -7, 5));
+    const frost = computeBlanketRecommendation({ hourly: frostHours, sunset, sunrise, housing: 'closed', horse: baseHorse({ coat: 'normal' }) });
+    assert('TEST AE: Frost um −7 °C ist keine ungewöhnliche Lage und bleibt hohe Konfidenz', frost.confidence.level === 'high' && !frost.warnings.some((w) => /ungewöhnlich|Unsicherheit/.test(w)), frost.confidence.level + ' ' + frost.warnings.join(' | '));
+    const severeHours = frostHours.map((p) => ({ ...p, temperature: -16 }));
+    const severe = computeBlanketRecommendation({ hourly: severeHours, sunset, sunrise, housing: 'closed', horse: baseHorse({ coat: 'normal' }) });
+    assert('TEST AF: erst unter −15 °C gibt es einen Frosthinweis ohne Unsicherheitsabzug', severe.warnings.some((w) => w.includes('strenger Frost')) && !severe.warnings.some((w) => w.includes('Unsicherheit')) && severe.confidence.level === 'high', severe.warnings.join(' | ') + ' ' + severe.confidence.level);
+    const gap = interpolatePointAt([
+      { t: 0, temperature: 5, windSpeed: 5, windGust: 5, precipitation: 1, precipitationProbability: null, humidity: 70 },
+      { t: 3600000, temperature: 4, windSpeed: 5, windGust: 5, precipitation: 1, precipitationProbability: null, humidity: 70 },
+    ], 1800000);
+    assert('TEST AG: fehlende Regenwahrscheinlichkeit wird beim Interpolieren nicht zu 0', gap.precipitationProbability === null, String(gap.precipitationProbability));
+    const explained = computeConfidence({ missingHours: 9, modelSpreadDegrees: 4, forecastDays: 2, isExtreme: false });
+    assert('TEST AH: niedrige Konfidenz nennt den Grund', explained.level !== 'high' && explained.reasons.some((r) => r.includes('fehlen')) && explained.reasons.some((r) => r.includes('Wettermodelle')), explained.level + ' ' + explained.reasons.join(' / '));
+    const sparse = [h(0, 2, 5), h(10, 1, 5)];
+    const unreliableNight = computeBlanketRecommendation({ hourly: sparse, sunset, sunrise, housing: 'paddock', horse: baseHorse(), unreliable: true });
+    assert('TEST AI: zu wenige Stunden bleiben auch nach Neuberechnung als Hinweis', unreliableNight.warnings.some((w) => w.includes('Zu wenige')) && unreliableNight.confidence.level === 'low', unreliableNight.warnings.join(' | '));
+    assert('TEST AJ: Passend behält den Offset, Zurücksetzen löscht ihn', nextBlanketOffset(50, 'fit') === 50 && nextBlanketOffset(50, 'too-cold') === 75 && nextBlanketOffset(50, 'too-warm') === 25 && nextBlanketOffset(50, 'reset') === 0, '');
     let pass = 0;
     results.forEach(r => { console.log('[' + (r.pass ? 'PASS' : 'FAIL') + '] ' + r.name + ' — ' + r.detail); if (r.pass) pass++; });
     console.log(pass + '/' + results.length + ' Tests bestanden.');

@@ -1,4 +1,5 @@
-import { clamp, computeBlanketRecommendation } from './engine.js';
+import { clamp, computeBlanketRecommendation, nextBlanketOffset } from './engine.js';
+import { escapeHtml } from './html.js';
 import { AppStorage, SAVE_FAILED_MESSAGE } from './storage.js';
 import { searchLocation, coordsInRange } from './geo.js';
 import { loadHorseWeather } from './weather.js';
@@ -60,11 +61,27 @@ function switchTab(tab) {
     const on = b.dataset.tab === tab;
     b.classList.toggle('active', on);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
+    b.tabIndex = on ? 0 : -1;
     if (on) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   });
 }
-document.querySelectorAll('.tabbar button').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+document.querySelector('.tabbar').addEventListener('click', (e) => {
+  const btn = e.target.closest('button');
+  if (!btn || !btn.dataset.tab) return;
+  switchTab(btn.dataset.tab);
+});
+document.querySelector('.tabbar').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+  const tabs = [...document.querySelectorAll('.tabbar button')];
+  const index = tabs.indexOf(document.activeElement);
+  if (index < 0) return;
+  e.preventDefault();
+  const direction = e.key === 'ArrowRight' ? 1 : -1;
+  const next = tabs[(index + direction + tabs.length) % tabs.length];
+  next.focus();
+  switchTab(next.dataset.tab);
+});
 
 /* =========================================================================
    TEIL 8 — PFERDE-TAB
@@ -90,15 +107,13 @@ function renderHorseList() {
     row.innerHTML =
       '<div class="row__main">' +
         '<div class="row__title">🐴 ' + escapeHtml(horse.name) + '</div>' +
-        '<div class="row__sub">' + HOUSING_LABEL[horse.housing] + (horse.location ? ' · ' + escapeHtml(horse.location.displayName || horse.location.shortName || '') : ' · Kein Standort hinterlegt') + '</div>' +
+        '<div class="row__sub">' + (HOUSING_LABEL[horse.housing] || 'Haltungsform prüfen') + (horse.location ? ' · ' + escapeHtml(horse.location.displayName || horse.location.shortName || '') : ' · Kein Standort hinterlegt') + '</div>' +
       '</div>' +
       '<div class="row__value">' + valueText + '</div>';
     row.addEventListener('click', () => openHorseModal(horse.id));
     list.appendChild(row);
   });
 }
-
-function escapeHtml(s) { const d = document.createElement('div'); d.textContent = s ?? ''; return d.innerHTML; }
 
 function openHorseModal(horseId) {
   App.editingHorseId = horseId;
@@ -390,7 +405,7 @@ function renderResultBlock(horse, cache) {
   const rawW = night.rawWeather;
   const b = r.blanket;
   const gramsText = b.point !== null ? b.point : (b.range[0] + '–' + b.range[1]);
-  const unit = b.point !== null ? 'g' : 'g';
+  const gramsClass = b.point === null ? 'hero__grams is-range' : 'hero__grams';
   const moon = moonPhase(night.sunset ? new Date(night.sunset) : new Date());
 
   if (stale) html += '<div class="stale-banner">⚠️ Diese Daten sind möglicherweise veraltet (Stand: ' + fmtTime(cache.updatedAt) + ').</div>';
@@ -402,7 +417,7 @@ function renderResultBlock(horse, cache) {
   html += '<div class="hero">' +
     '<div class="hero__eyebrow">' + (night.sunset ? nightLabel(night.sunset) + ' · ' + fmtNightDate(night.sunset, night.sunrise) : 'Heute Nacht') + '</div>' +
     '<div class="hero__horse">🐴 ' + escapeHtml(horse.name) + '</div>' +
-    '<div class="hero__grams">🧥 ' + gramsText + '<span class="unit">' + unit + '</span></div>';
+    '<div class="' + gramsClass + '">🧥 ' + gramsText + '<span class="unit">g</span></div>';
   if (b.point === null) html += '<div class="hero__range">Empfohlene Spanne · Unsicherheit etwas höher</div>';
   else html += '<div class="hero__range">Für diese Nacht erscheint eine Decke im Bereich um ' + b.point + ' g als passende Orientierung.</div>';
 
@@ -415,15 +430,20 @@ function renderResultBlock(horse, cache) {
 
   const confLabel = { high: '🟢 Hoch', medium: '🟡 Mittel', low: '🔴 Niedrig' }[r.confidence.level];
   html += '<div class="confidence-badge ' + r.confidence.level + '">Konfidenz ' + confLabel + '</div>';
+  if (r.confidence.level !== 'high' && r.confidence.reasons && r.confidence.reasons.length) {
+    html += '<p class="subtle confidence-why">' + escapeHtml(r.confidence.reasons.join(' ')) + '</p>';
+  }
 
   const offset = Number.isFinite(Number(horse.blanketOffset)) ? Number(horse.blanketOffset) : 0;
   html += '<div class="feedback">' +
     '<p class="subtle">' + (offset === 0 ? 'Keine persönliche Anpassung.' : 'Persönliche Anpassung: ' + (offset > 0 ? '+' : '') + offset + ' g.') + '</p>' +
     '<div class="seg">' +
-      '<button type="button" data-offset="colder">Kälter</button>' +
-      '<button type="button" data-offset="fit"' + (offset === 0 ? ' class="active"' : '') + '>Passt</button>' +
-      '<button type="button" data-offset="warmer">Wärmer</button>' +
-    '</div></div>';
+      '<button type="button" data-offset="too-warm">Zu warm gedeckt</button>' +
+      '<button type="button" data-offset="fit">Passend</button>' +
+      '<button type="button" data-offset="too-cold">Zu kalt gedeckt</button>' +
+    '</div>' +
+    (offset !== 0 ? '<button type="button" class="reset" data-offset="reset">Anpassung zurücksetzen</button>' : '') +
+    '</div>';
 
   html += renderWhyBlock(horse, r, rawW);
 
@@ -516,7 +536,11 @@ function drawChart(horseId, cache) {
 let refreshInFlight = false;
 async function refreshHorses(horses, manual) {
   const list = (horses || []).filter((h) => h && h.location);
-  if (!list.length || refreshInFlight) return;
+  if (!list.length) return;
+  if (refreshInFlight) {
+    if (manual) showToast('Ein Wetterabruf läuft bereits. Bei schwachem Empfang bricht er nach etwa 12 Sekunden ab.');
+    return;
+  }
   refreshInFlight = true;
   let anyFailed = false;
   try {
@@ -585,7 +609,11 @@ function adjustBlanketOffset(horseId, mode) {
   if (idx < 0) return;
   const horse = { ...App.horses[idx] };
   const current = Number.isFinite(Number(horse.blanketOffset)) ? Number(horse.blanketOffset) : 0;
-  const next = mode === 'warmer' ? Math.min(100, current + 25) : mode === 'colder' ? Math.max(-100, current - 25) : 0;
+  const next = nextBlanketOffset(current, mode);
+  if (mode === 'fit') {
+    showToast(current === 0 ? 'Keine persönliche Anpassung.' : 'Die aktuelle Anpassung bleibt.');
+    return;
+  }
   horse.blanketOffset = next;
   horse.updatedAt = new Date().toISOString();
   const snapshot = App.horses.map((h) => ({ ...h }));
@@ -597,7 +625,7 @@ function adjustBlanketOffset(horseId, mode) {
   }
   recomputeCachedNights(horse);
   renderWetterTab();
-  showToast(next === 0 ? 'Persönliche Anpassung zurückgesetzt.' : 'Persönliche Anpassung: ' + (next > 0 ? '+' : '') + next + ' g.');
+  showToast(mode === 'reset' ? 'Persönliche Anpassung zurückgesetzt.' : 'Persönliche Anpassung: ' + (next > 0 ? '+' : '') + next + ' g.');
 }
 function maybeAutoRefresh() {
   if (!App.settings.autoRefresh) return;
@@ -665,7 +693,9 @@ document.getElementById('importHorses').addEventListener('change', async (e) => 
   App.settings = AppStorage.getSettings();
   renderHorseList();
   renderWetterTab();
-  showToast(result.imported + ' Profile übernommen. Vorhandene Pferde bleiben erhalten.');
+  showToast(result.skipped
+    ? result.imported + ' Profile übernommen, ' + result.skipped + ' ungültige Einträge übersprungen. Vorhandene Pferde bleiben erhalten.'
+    : result.imported + ' Profile übernommen. Vorhandene Pferde bleiben erhalten.');
 });
 document.querySelectorAll('.modal-backdrop').forEach((bd) => bd.addEventListener('click', (e) => {
   if (e.target !== bd) return;
@@ -711,7 +741,7 @@ function init() {
     if (document.visibilityState === 'visible') maybeAutoRefresh();
   });
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => {});
   }
 }
 init();

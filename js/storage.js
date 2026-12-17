@@ -11,6 +11,61 @@ function requestPersistentStorage() {
   } catch (e) { /* Browser verweigert den Antrag, die Daten bleiben trotzdem lokal. */ }
 }
 
+const HORSE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const CHOICES = {
+  housing: ['closed', 'paddock', 'open'],
+  clipping: ['none', 'partial', 'full'],
+  coat: ['low', 'normal', 'high'],
+  ageGroup: ['young', 'adult', 'senior'],
+  bodyCondition: ['thin', 'normal', 'robust'],
+  sensitivity: ['coldEasily', 'normal', 'robust'],
+};
+
+function textField(value, max) {
+  if (typeof value !== 'string') return '';
+  return value.trim().slice(0, max);
+}
+
+export function sanitizeImportedHorse(horse) {
+  if (!horse || typeof horse !== 'object') return null;
+  if (typeof horse.id !== 'string' || !HORSE_ID.test(horse.id)) return null;
+  const name = textField(horse.name, 80);
+  if (!name) return null;
+  for (const [field, allowed] of Object.entries(CHOICES)) {
+    if (!allowed.includes(horse[field])) return null;
+  }
+  let location = null;
+  if (horse.location != null) {
+    if (typeof horse.location !== 'object') return null;
+    const lat = Number(horse.location.latitude);
+    const lon = Number(horse.location.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+    location = {
+      displayName: textField(horse.location.displayName, 200),
+      shortName: textField(horse.location.shortName, 80),
+      latitude: lat,
+      longitude: lon,
+    };
+  }
+  const clean = {
+    id: horse.id,
+    name,
+    location,
+    housing: horse.housing,
+    clipping: horse.clipping,
+    coat: horse.coat,
+    ageGroup: horse.ageGroup,
+    bodyCondition: horse.bodyCondition,
+    sensitivity: horse.sensitivity,
+    notes: textField(horse.notes, 500),
+    createdAt: textField(horse.createdAt, 40) || new Date().toISOString(),
+    updatedAt: textField(horse.updatedAt, 40) || new Date().toISOString(),
+  };
+  const offset = Number(horse.blanketOffset);
+  if (Number.isFinite(offset)) clean.blanketOffset = Math.max(-100, Math.min(100, offset));
+  return clean;
+}
+
 export const AppStorage = {
   KEYS: { horses: 'pd_horses', selected: 'pd_selectedHorseId', settings: 'pd_settings', weatherCache: 'pd_weatherCache' },
   read(key, fallback) {
@@ -75,20 +130,33 @@ export const AppStorage = {
     if (!data || data.app !== 'stalllaterne' || data.version !== 1 || !Array.isArray(data.horses)) {
       return { ok: false, message: 'Diese Datei ist kein Stalllaterne-Export.' };
     }
-    const incoming = data.horses.filter((h) => h && typeof h.id === 'string' && h.id && typeof h.name === 'string' && h.name.trim());
-    if (!incoming.length) return { ok: false, message: 'Die Datei enthält keine Pferdeprofile.' };
     if (horseStorageUnreadable) return { ok: false, message: 'Die vorhandenen Profile konnten nicht gelesen werden. Import abgebrochen, nichts wurde überschrieben.' };
+    const accepted = [];
+    let skipped = 0;
+    for (const horse of data.horses) {
+      const clean = sanitizeImportedHorse(horse);
+      if (!clean) { skipped++; continue; }
+      accepted.push(clean);
+    }
+    if (!accepted.length) return { ok: false, message: 'Die Datei enthält keine gültigen Pferdeprofile. Nichts wurde übernommen.' };
     const byId = new Map(this.getHorses().map((h) => [h.id, h]));
-    for (const horse of incoming) {
+    for (const horse of accepted) {
       const prev = byId.get(horse.id) || {};
-      byId.set(horse.id, { ...prev, ...horse, name: String(horse.name).trim() });
+      byId.set(horse.id, { ...prev, ...horse });
     }
     const merged = [...byId.values()];
     if (!this.saveHorses(merged)) return { ok: false, message: SAVE_FAILED_MESSAGE };
-    if (typeof data.selectedHorseId === 'string' && merged.some((h) => h.id === data.selectedHorseId)) {
+    if (typeof data.selectedHorseId === 'string' && HORSE_ID.test(data.selectedHorseId) && merged.some((h) => h.id === data.selectedHorseId)) {
       this.setSelectedId(data.selectedHorseId);
     }
-    if (data.settings && typeof data.settings === 'object') this.saveSettings({ ...this.getSettings(), ...data.settings });
-    return { ok: true, imported: incoming.length, total: merged.length };
+    if (data.settings && typeof data.settings === 'object') {
+      const current = this.getSettings();
+      const interval = Number(data.settings.intervalMinutes);
+      this.saveSettings({
+        autoRefresh: typeof data.settings.autoRefresh === 'boolean' ? data.settings.autoRefresh : current.autoRefresh,
+        intervalMinutes: Number.isFinite(interval) ? Math.max(10, Math.min(180, interval)) : current.intervalMinutes,
+      });
+    }
+    return { ok: true, imported: accepted.length, skipped, total: merged.length };
   },
 };
