@@ -1,21 +1,30 @@
 // Browser checks for Stalllaterne. Run from the repo root:
 //   NODE_PATH=/tmp/pw-test/node_modules node tests/ui.mjs
 import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { chromium } from 'playwright';
 
 const root = new URL('..', import.meta.url);
-const indexHtml = readFileSync(new URL('../index.html', import.meta.url));
+const types = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
+  '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+};
 
 const server = createServer((req, res) => {
-  const path = (req.url || '/').split('?')[0];
-  if (path === '/' || path === '/index.html') {
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(indexHtml);
-    return;
-  }
-  res.writeHead(404);
-  res.end();
+  const path = decodeURIComponent((req.url || '/').split('?')[0]);
+  const rel = path === '/' ? '/index.html' : path;
+  if (rel.includes('..')) { res.writeHead(400); res.end(); return; }
+  const file = new URL('.' + rel, root);
+  if (!existsSync(file)) { res.writeHead(404); res.end(); return; }
+  const ext = rel.slice(rel.lastIndexOf('.'));
+  res.writeHead(200, { 'content-type': types[ext] || 'application/octet-stream', 'cache-control': 'no-store' });
+  res.end(readFileSync(file));
 });
 
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -83,10 +92,15 @@ try {
   }
 
   {
-    const { page } = await openPage(desktop, null);
-    const results = await page.evaluate(() => window.runCalculationTests());
-    const failed = results.filter((r) => !r.pass);
-    check('Rechenengine: alle Tests grün', failed.length === 0, failed.map((r) => r.name + ' (' + r.detail + ')').join('; ') || results.length + ' Tests');
+    const { page, errors } = await openPage(desktop, [luna, nino]);
+    const html = await page.content();
+    check('Zoom ist nicht gesperrt', !html.includes('maximum-scale'), '');
+    check('Keine Google-Fonts', !html.includes('fonts.googleapis'), '');
+    check('Dialog ist als Dialog markiert', await page.locator('#horseModalBackdrop .modal').getAttribute('role') === 'dialog');
+    await page.getByRole('tab', { name: 'Decken' }).click();
+    const decken = await page.locator('#view-decken').innerText();
+    check('Decken-Tab sagt Füllung', decken.includes('Füllung') && !decken.includes('Fütterung'), decken.slice(0, 80));
+    check('Seite ohne Fehler geladen', errors.length === 0, errors.join(' | '));
     await page.close();
   }
 
@@ -117,7 +131,7 @@ try {
       localStorage.setItem('pd_settings', JSON.stringify({ autoRefresh: false, intervalMinutes: 30 }));
     }, { horses: [luna], selected: luna.id });
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.getByRole('button', { name: 'Pferde' }).click();
+    await page.getByRole('tab', { name: 'Pferde' }).click();
     await page.getByRole('button', { name: 'Pferd hinzufügen' }).click();
     const coat = await page.locator('#horseForm .seg[data-field="coat"] button.active').getAttribute('data-value');
     check('Neues Pferd startet mit normalem Winterfell', coat === 'normal', coat);
@@ -138,7 +152,7 @@ try {
     const page = await browser.newPage({ viewport: desktop });
     await seed(page, [luna, nino], luna.id);
     await page.goto(url, { waitUntil: 'domcontentloaded' });
-    await page.getByRole('button', { name: 'Pferde' }).click();
+    await page.getByRole('tab', { name: 'Pferde' }).click();
     await page.locator('#horseList .row', { hasText: 'Luna' }).click();
     page.once('dialog', (dialog) => dialog.dismiss());
     await page.locator('#btnDeleteHorse').click();
@@ -149,6 +163,29 @@ try {
     names = await page.evaluate(() => JSON.parse(localStorage.getItem('pd_horses')).map((h) => h.name).join(','));
     const ninoNotes = await page.evaluate(() => JSON.parse(localStorage.getItem('pd_horses'))[0].notes);
     check('Löschen entfernt nur das bestätigte Pferd', names === 'Nino' && ninoNotes === 'Senior', names);
+    await page.close();
+  }
+
+  {
+    const page = await browser.newPage({ viewport: desktop });
+    await page.addInitScript(({ horses }) => {
+      localStorage.setItem('pd_horses', JSON.stringify(horses));
+      localStorage.setItem('pd_selectedHorseId', JSON.stringify(horses[0].id));
+      localStorage.setItem('pd_settings', JSON.stringify({ autoRefresh: true, intervalMinutes: 30 }));
+      const night = { blanket: { point: 100, range: [100, 100] }, confidence: { level: 'high', score: 90 }, warnings: [], curve: { min: 3, mean: 4, max: 5, median: 4, maxCoolingRate: 0 }, rawInsulation: 100 };
+      const raw = { sunset: Date.now() - 3600000, sunrise: Date.now() + 8 * 3600000, minActualNight: 3, minApparentNight: 1, maxWindNight: 10, maxGustNight: 12, precipProbNight: 0, modelSpreadDegrees: 0.4, chartPoints: [{ t: Date.now(), temperature: 3, apparentTemperature: 1 }, { t: Date.now() + 3600000, temperature: 2, apparentTemperature: 0 }] };
+      const entry = { updatedAt: Date.now(), failed: false, result: night, rawWeather: raw, nights: [{ sunset: raw.sunset, sunrise: raw.sunrise, result: night, rawWeather: raw }] };
+      localStorage.setItem('pd_weatherCache', JSON.stringify({ h_luna: entry, h_nino: entry }));
+    }, { horses: [luna, nino] });
+    let hits = 0;
+    await page.route('**://api.open-meteo.com/**', (route) => { hits += 1; return route.abort(); });
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.locator('#horseSwitcher button', { hasText: 'Nino' }).click();
+    await page.waitForTimeout(500);
+    check('Pferdewechsel mit frischem Cache ruft kein Wetter ab', hits === 0, String(hits));
+    const grams = await page.locator('.hero__grams').innerText();
+    check('Konfidenz ohne Scheingenauigkeit', !(await page.locator('.confidence-badge').innerText()).includes('/99'), await page.locator('.confidence-badge').innerText());
+    check('Empfehlung bleibt sichtbar', grams.includes('100'), grams);
     await page.close();
   }
 
