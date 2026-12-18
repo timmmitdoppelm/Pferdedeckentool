@@ -11,6 +11,17 @@ function mayStore(request, canUpdateCache) {
   return typeof canUpdateCache === 'function' && canUpdateCache(request);
 }
 
+async function trimRuntimeCache(cache, canUpdateCache) {
+  if (!cache || typeof cache.keys !== 'function' || typeof canUpdateCache !== 'function') return;
+  const keys = await cache.keys();
+  const extra = [];
+  for (const request of keys) {
+    if (canUpdateCache(request)) extra.push(request);
+  }
+  const overflow = extra.length - 24;
+  if (overflow > 0) await Promise.all(extra.slice(0, overflow).map((request) => cache.delete(request)));
+}
+
 async function respondFromCacheOrNetwork({ request, cache, fetchImpl, timeoutMs, isNavigate, waitUntil, canUpdateCache }) {
   const cached = await matchCached(cache, request, isNavigate);
   if (cached && !mayStore(request, canUpdateCache)) return cached;
@@ -22,7 +33,7 @@ async function respondFromCacheOrNetwork({ request, cache, fetchImpl, timeoutMs,
       networkResponse = fresh;
       if (fresh && fresh.ok && mayStore(request, canUpdateCache)) {
         const stored = typeof fresh.clone === 'function' ? fresh.clone() : fresh;
-        waitUntil(Promise.resolve(cache.put(request, stored)).catch(() => {}));
+        waitUntil(Promise.resolve(cache.put(request, stored)).then(() => trimRuntimeCache(cache, canUpdateCache)).catch(() => {}));
         return fresh;
       }
       return fresh && fresh.ok ? fresh : null;

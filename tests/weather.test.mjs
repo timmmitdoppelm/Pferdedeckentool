@@ -48,9 +48,11 @@ try {
 check('Zeitüberschreitung bricht weitere Feldsätze ab', forecastTimeout === 'Zeitüberschreitung' && hungCalls === 1 && Date.now() - hungStart < 500, hungCalls + ' Abrufe, ' + forecastTimeout);
 
 let httpCalls = 0;
-globalThis.fetch = async () => {
+const httpUrls = [];
+globalThis.fetch = async (url) => {
   httpCalls += 1;
-  return { ok: false, status: 500, json: async () => ({ reason: 'Feld unbekannt' }) };
+  httpUrls.push(String(url));
+  return { ok: false, status: 500, headers: { get: () => '0' }, json: async () => ({ reason: 'Feld unbekannt' }) };
 };
 let httpMessage = '';
 try {
@@ -59,7 +61,31 @@ try {
   httpMessage = e.message;
 }
 globalThis.fetch = originalFetch;
-check('Ein HTTP-Fehler probiert den reduzierten Feldsatz', httpCalls > 1 && httpMessage.includes('Open-Meteo'), httpCalls + ' Abrufe, ' + httpMessage);
+check('Ein Serverfehler wiederholt nur denselben Abruf', httpCalls === 2 && httpUrls.every((url) => url.includes('icon_seamless')) && httpMessage.includes('Open-Meteo'), httpCalls + ' Abrufe, ' + httpMessage);
+
+let limitedCalls = 0;
+globalThis.fetch = async () => {
+  limitedCalls += 1;
+  return { ok: false, status: 429, headers: { get: () => '0' }, json: async () => ({ reason: 'Zu viele Anfragen' }) };
+};
+let limitedMessage = '';
+try {
+  await WeatherAPI.getForecast(49.14, 9.21, 40);
+} catch (e) {
+  limitedMessage = e.message;
+}
+globalThis.fetch = originalFetch;
+check('Rate-Limit fällt nicht auf weitere Feldsätze zurück', limitedCalls === 2 && limitedMessage.includes('Open-Meteo'), String(limitedCalls));
+
+let badFieldCalls = 0;
+globalThis.fetch = async (url) => {
+  badFieldCalls += 1;
+  if (String(url).includes('weather_code')) return { ok: false, status: 400, headers: { get: () => null }, json: async () => ({ reason: 'Feld unbekannt' }) };
+  return { ok: true, headers: { get: () => null }, json: async () => fixture };
+};
+const reduced = await WeatherAPI.getForecast(49.14, 9.21, 40);
+globalThis.fetch = originalFetch;
+check('Nur ein unbekannter Feldsatz wechselt auf den reduzierten Abruf', badFieldCalls === 2 && reduced === fixture, String(badFieldCalls));
 
 check('Nachbarstall teilt sich den Ort, ein entfernter Stall nicht', locationGroupKey(49.142, 9.211) === locationGroupKey(49.144, 9.214) && locationGroupKey(49.142, 9.211) !== locationGroupKey(49.16, 9.211), locationGroupKey(49.144, 9.214));
 let sharedCalls = 0;
@@ -82,6 +108,14 @@ herd.push({ ...herd[0], id: 'hfar', clipping: 'none', location: { latitude: 52.5
 const shared = await loadHorsesWeather(herd);
 globalThis.fetch = originalFetch;
 check('Fünf Pferde an zwei Orten brauchen vier Abrufe', sharedCalls === 4 && shared.filter((item) => item.ok).length === 5, sharedCalls + ' Abrufe');
+const broken = { ...herd[0], id: 'hboom' };
+Object.defineProperty(broken, 'housing', { get() { throw new Error('kaputt'); } });
+globalThis.fetch = async () => ({ ok: true, json: async () => fixture });
+const isolated = await loadHorsesWeather([herd[0], broken]);
+globalThis.fetch = originalFetch;
+const intact = isolated.find((item) => item.id === 'h1');
+const failedHorse = isolated.find((item) => item.id === 'hboom');
+check('Ein defektes Pferd löscht nicht das Wetter des Nachbarpferds', intact && intact.ok && intact.cache && failedHorse && failedHorse.ok === false, JSON.stringify(isolated.map((item) => item.id + ':' + item.ok)));
 
 check('Vergleich nutzt die Leitmodelle und nicht GFS', COMPARISON_MODELS.length >= 5 && COMPARISON_MODELS.includes('icon_d2') && COMPARISON_MODELS.includes('ecmwf_ifs') && COMPARISON_MODELS.includes('ecmwf_aifs025_single') && COMPARISON_MODELS.includes('meteofrance_arpege_europe') && COMPARISON_MODELS.includes('ukmo_global_deterministic_10km') && !COMPARISON_MODELS.includes('gfs_seamless'), COMPARISON_MODELS.join(','));
 const spreadCalls = [];

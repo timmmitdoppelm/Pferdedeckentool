@@ -66,29 +66,51 @@ async function fetchWithRetry(url, attempts = 2, delayMs = 700, timeoutMs = FETC
   throw lastErr;
 }
 
+function retryAfterMs(res) {
+  const header = res.headers && typeof res.headers.get === 'function' ? res.headers.get('retry-after') : null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, 4000);
+  return 1500;
+}
+
 export const WeatherAPI = {
   async getForecast(lat, lon, timeoutMs = FETCH_TIMEOUT_MS) {
-    async function attempt(fields, models) {
+    async function once(fields, models) {
       const params = forecastSearchParams(lat, lon, fields, models);
-      const res = await fetchWithRetry('https://api.open-meteo.com/v1/forecast?' + params.toString(), 2, 700, timeoutMs);
+      const res = await fetchWithTimeout('https://api.open-meteo.com/v1/forecast?' + params.toString(), timeoutMs);
       if (!res.ok) {
         let reason = 'HTTP ' + res.status;
         try { const body = await res.json(); if (body && body.reason) reason = body.reason; } catch (e) { /* Antwort war kein JSON */ }
-        throw new Error('Open-Meteo: ' + reason);
+        const err = new Error('Open-Meteo: ' + reason);
+        err.status = res.status;
+        err.retryAfterMs = retryAfterMs(res);
+        throw err;
       }
       return res.json();
     }
+    async function withBackoff(fields, models) {
+      try {
+        return await once(fields, models);
+      } catch (err) {
+        if (isTimeout(err) || err.status === 400) throw err;
+        if (err.status === 429 || (err.status >= 500 && err.status <= 599)) {
+          await new Promise((r) => setTimeout(r, err.retryAfterMs || 1500));
+          return once(fields, models);
+        }
+        throw err;
+      }
+    }
     try {
-      return await attempt(FULL_FIELDS, 'icon_seamless');
+      return await withBackoff(FULL_FIELDS, 'icon_seamless');
     } catch (errFull) {
-      if (isTimeout(errFull)) throw errFull;
+      if (isTimeout(errFull) || errFull.status !== 400) throw errFull;
       console.warn('Vollständige Wetterabfrage fehlgeschlagen, versuche reduzierten Feldsatz:', errFull.message);
       try {
-        return await attempt(MINIMAL_FIELDS, 'icon_seamless');
+        return await withBackoff(MINIMAL_FIELDS, 'icon_seamless');
       } catch (errMinimal) {
-        if (isTimeout(errMinimal)) throw errMinimal;
+        if (isTimeout(errMinimal) || errMinimal.status !== 400) throw errMinimal;
         console.warn('Auch mit ICON fehlgeschlagen, letzter Versuch ohne Modellvorgabe (best_match):', errMinimal.message);
-        return await attempt(MINIMAL_FIELDS, null);
+        return withBackoff(MINIMAL_FIELDS, null);
       }
     }
   },
@@ -294,15 +316,35 @@ export async function loadHorsesWeather(horses) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(horse);
   }
+  const queue = [...groups.values()];
   const results = [];
-  for (const group of groups.values()) {
-    const origin = group[0];
-    try {
-      const bundle = await fetchLocationWeather(origin.location.latitude, origin.location.longitude);
-      for (const horse of group) results.push({ id: horse.id, ok: true, cache: weatherForHorse(horse, bundle) });
-    } catch (error) {
-      for (const horse of group) results.push({ id: horse.id, ok: false, error });
+  let cursor = 0;
+  async function worker() {
+    while (cursor < queue.length) {
+      const group = queue[cursor];
+      cursor += 1;
+      const origin = group[0];
+      let bundle = null;
+      let fetchError = null;
+      try {
+        bundle = await fetchLocationWeather(origin.location.latitude, origin.location.longitude);
+      } catch (error) {
+        fetchError = error;
+      }
+      for (const horse of group) {
+        if (fetchError) {
+          results.push({ id: horse.id, ok: false, error: fetchError });
+          continue;
+        }
+        try {
+          results.push({ id: horse.id, ok: true, cache: weatherForHorse(horse, bundle) });
+        } catch (error) {
+          results.push({ id: horse.id, ok: false, error });
+        }
+      }
     }
   }
+  const workers = Math.min(3, queue.length);
+  await Promise.all(Array.from({ length: workers }, () => worker()));
   return results;
 }

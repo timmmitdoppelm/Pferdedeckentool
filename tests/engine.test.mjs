@@ -1,4 +1,4 @@
-import { computeBlanketRecommendation, computeConfidence, interpolatePointAt, mapToBlanketRange, nextBlanketOffset, rainMultiplier } from '../js/engine.js';
+import { computeBlanketRecommendation, computeConfidence, interpolatePointAt, mapToBlanketRange, nextBlanketOffset, rainMultiplier, windMultiplierForHousing } from '../js/engine.js';
 import { parseMeteoTime, WeatherNormalizer, forecastSearchParams } from '../js/weather.js';
 import { AppStorage } from '../js/storage.js';
 
@@ -118,6 +118,9 @@ export function runCalculationTests() {
     assert('TEST AJ: Passend behält den Offset, Zurücksetzen löscht ihn', nextBlanketOffset(50, 'fit') === 50 && nextBlanketOffset(50, 'too-cold') === 75 && nextBlanketOffset(50, 'too-warm') === 25 && nextBlanketOffset(50, 'reset') === 0, '');
     const legacy = computeBlanketRecommendation({ hourly: coldHours, sunset, sunrise, housing: undefined, horse: { clipping: 'none', ageGroup: 'adult', bodyCondition: 'normal', sensitivity: 'normal' } });
     assert('TEST AK: Profil ohne neue Felder bleibt berechenbar', Number.isFinite(legacy.rawInsulation) && legacy.blanket && !('blanketOffset' in { clipping: 'none' }), legacy.rawInsulation.toFixed(1));
+    assert('TEST AL: unbekannte Haltung rechnet mit der Paddockbox weiter', windMultiplierForHousing('closd') === windMultiplierForHousing('paddock'));
+    const missingHorse = computeBlanketRecommendation({ hourly: coldHours, sunset, sunrise, housing: 'paddock', horse: null });
+    assert('TEST AM: fehlendes Pferd bleibt eine endliche Empfehlung', Number.isFinite(missingHorse.rawInsulation), String(missingHorse.rawInsulation));
     let pass = 0;
     results.forEach(r => { console.log('[' + (r.pass ? 'PASS' : 'FAIL') + '] ' + r.name + ' — ' + r.detail); if (r.pass) pass++; });
     console.log(pass + '/' + results.length + ' Tests bestanden.');

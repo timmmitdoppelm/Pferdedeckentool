@@ -2,7 +2,7 @@
 <html lang="de">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Stalllaterne — Deckenempfehlung für die Nacht</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -10,7 +10,14 @@
 <meta name="theme-color" content="#0F131A">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Stalllaterne">
+<link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="modulepreload" href="js/engine.js">
+<link rel="modulepreload" href="js/storage.js">
+<link rel="modulepreload" href="js/geo.js">
+<link rel="modulepreload" href="js/weather.js">
+<link rel="modulepreload" href="js/html.js">
 <link rel="stylesheet" href="css/app.css">
 
 </head>
@@ -89,13 +96,16 @@
     </div>
 
     <h3 style="margin-top:24px;">Quellen</h3>
-    <p class="subtle" id="sourcesText">Wetterdaten: Open-Meteo (Modelle: DWD ICON als Hauptmodell; NOAA GFS und ECMWF IFS zum Abgleich).<br>Standortsuche: Photon/OpenStreetMap, Nominatim und Open-Meteo Geocoding (automatischer Fallback).</p>
+    <p class="subtle" id="sourcesText">Wetterdaten: Open-Meteo. Die Empfehlung folgt DWD ICON. Zum Abgleich dienen ICON D2, ICON EU, ECMWF IFS, ECMWF AIFS, Météo-France ARPEGE Europe und das globale Modell des UK Met Office.<br>Standortsuche: Photon (komoot) und Open-Meteo Geocoding während des Tippens. OpenStreetMap Nominatim nur, wenn du die Suche mit der Eingabetaste ausdrücklich startest.</p>
 
     <h3 style="margin-top:20px;">Datenschutz</h3>
-    <p class="subtle">Deine Pferdedaten werden ausschließlich lokal in deinem Browser gespeichert (localStorage) und nicht an einen eigenen Server übertragen. Ein Update der Seite löscht diese Profile nicht. Für Wetter- und Standortabfragen werden Koordinaten bzw. Ortsnamen an Open-Meteo, Photon (komoot) und OpenStreetMap Nominatim übermittelt. Die Schriften liegen in der App selbst, es wird kein Schrift-Server aufgerufen. Auf dem iPhone bleiben Profile länger erhalten, wenn du die Seite über „Zum Home-Bildschirm“ hinzufügst. Zusätzlich kannst du die Profile in den Einstellungen exportieren.</p>
+    <p class="subtle">Deine Pferdedaten bleiben in diesem Browser (localStorage) und werden nicht an einen eigenen Server übertragen. Ein Update der Seite löscht diese Profile nicht. Die Seite wird über Cloudflare ausgeliefert. Dabei können Cloudflare und dein Browser Verbindungsdaten wie die IP-Adresse verarbeiten. Für das Wetter gehen die Stallkoordinaten an Open-Meteo. Für die Ortssuche geht der Suchtext an Photon (komoot) und an das Geocoding von Open-Meteo. Nominatim von OpenStreetMap wird nur bei einer ausdrücklichen Suche mit der Eingabetaste gefragt, höchstens einmal pro Suche. „Aktuellen Standort verwenden“ fragt den Standort nur nach deiner Zustimmung im Browser ab. Die Schriften liegen in der App. Open-Meteo ist in der kostenlosen Fassung für nicht-kommerzielle Nutzung gedacht. Auf dem iPhone bleiben Profile länger erhalten, wenn du die Seite über „Zum Home-Bildschirm“ hinzufügst. Zusätzlich kannst du die Profile in den Einstellungen exportieren.</p>
   </section>
 
 </main>
+<footer class="site-footer">
+  <p>Beobachte dein Pferd und passe die Decke an sein tatsächliches Wärmeempfinden an. Diese App ersetzt keine tiermedizinische Beratung.</p>
+</footer>
 
 <nav class="tabbar" role="tablist" aria-label="Bereiche">
   <button role="tab" id="tab-wetter" aria-controls="view-wetter" aria-selected="true" data-tab="wetter" class="active" type="button"><span class="ic" aria-hidden="true">🌡️</span>Wetter</button>

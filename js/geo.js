@@ -1,18 +1,31 @@
-async function fetchJsonWithTimeout(url, ms = 6000) {
-  let timer;
-  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Zeitüberschreitung')), ms); });
+async function fetchJsonWithTimeout(url, ms = 6000, signal) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  const onAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
   try {
-    const res = await Promise.race([fetch(url), timeout]);
+    const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     return await res.json();
-  } finally { clearTimeout(timer); }
+  } catch (e) {
+    if (e && (e.name === 'AbortError' || controller.signal.aborted)) throw new Error('Zeitüberschreitung');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
 }
+
+let searchAbort = null;
 
 const GEOCODERS = [
   {
     name: 'Photon',
-    async run(q) {
-      const d = await fetchJsonWithTimeout('https://photon.komoot.io/api/?limit=6&lang=de&q=' + encodeURIComponent(q));
+    async run(q, signal) {
+      const d = await fetchJsonWithTimeout('https://photon.komoot.io/api/?limit=6&lang=de&q=' + encodeURIComponent(q), 6000, signal);
       return (d.features || []).map((f) => {
         const p = f.properties || {};
         const street = p.street ? p.street + (p.housenumber ? ' ' + p.housenumber : '') : '';
@@ -25,8 +38,9 @@ const GEOCODERS = [
   },
   {
     name: 'Nominatim',
-    async run(q) {
-      const d = await fetchJsonWithTimeout('https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&accept-language=de&q=' + encodeURIComponent(q));
+    explicit: true,
+    async run(q, signal) {
+      const d = await fetchJsonWithTimeout('https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&accept-language=de&q=' + encodeURIComponent(q), 6000, signal);
       return d.map((x) => ({
         displayName: x.display_name,
         shortName: x.name || (x.address && (x.address.village || x.address.town || x.address.city)) || x.display_name.split(',')[0],
@@ -36,8 +50,8 @@ const GEOCODERS = [
   },
   {
     name: 'Open-Meteo',
-    async run(q) {
-      const d = await fetchJsonWithTimeout('https://geocoding-api.open-meteo.com/v1/search?count=6&language=de&format=json&name=' + encodeURIComponent(q));
+    async run(q, signal) {
+      const d = await fetchJsonWithTimeout('https://geocoding-api.open-meteo.com/v1/search?count=6&language=de&format=json&name=' + encodeURIComponent(q), 6000, signal);
       return (d.results || []).map((x) => ({
         displayName: [x.name, x.postcodes && x.postcodes[0], x.admin2, x.admin1, x.country].filter(Boolean).join(', '),
         shortName: x.name, latitude: x.latitude, longitude: x.longitude,
@@ -58,15 +72,19 @@ export function coordsInRange(lat, lon) {
   return Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
 }
 
-export async function searchLocation(query) {
+export async function searchLocation(query, options = {}) {
   const q = (query || '').trim();
   if (q.length < 2) return [];
   const coords = parseCoordinates(q);
   if (coords) return [coords];
+  if (searchAbort) searchAbort.abort();
+  searchAbort = new AbortController();
+  const signal = searchAbort.signal;
   const errors = [];
   for (const g of GEOCODERS) {
+    if (g.explicit && !options.explicit) continue;
     try {
-      const results = (await g.run(q)).filter((r) => coordsInRange(r.latitude, r.longitude));
+      const results = (await g.run(q, signal)).filter((r) => coordsInRange(r.latitude, r.longitude));
       if (results.length) return results;
       errors.push(g.name + ': keine Treffer');
     } catch (e) {
