@@ -203,7 +203,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--frost);outline-o
 .weather-loading{text-align:center;margin:0 0 12px;}
 .hero__rain{margin:10px 0 0;color:var(--frost);font-size:.86rem;}
 .update-banner{
-  position:sticky;top:0;z-index:40;display:flex;gap:12px;align-items:center;justify-content:space-between;
+  position:sticky;top:0;z-index:70;display:flex;gap:12px;align-items:center;justify-content:space-between;
   padding:10px 14px;background:var(--dusk-3);border-bottom:1px solid var(--line);font-size:.86rem;
 }
 .update-banner button{

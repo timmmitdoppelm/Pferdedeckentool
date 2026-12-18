@@ -18,7 +18,12 @@ const types = {
 };
 
 let stall = false;
+let longCache = false;
 const overrides = new Map();
+function cacheHeader(rel) {
+  if (!longCache || rel === '/sw.js') return 'no-store';
+  return 'max-age=600';
+}
 const server = createServer((req, res) => {
   if (stall) return;
   const path = decodeURIComponent((req.url || '/').split('?')[0]);
@@ -26,7 +31,7 @@ const server = createServer((req, res) => {
   if (overrides.has(rel)) {
     const body = overrides.get(rel);
     const ext = rel.slice(rel.lastIndexOf('.'));
-    res.writeHead(200, { 'content-type': types[ext] || 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+    res.writeHead(200, { 'content-type': types[ext] || 'text/plain; charset=utf-8', 'cache-control': cacheHeader(rel) });
     res.end(body);
     return;
   }
@@ -34,7 +39,7 @@ const server = createServer((req, res) => {
   const file = new URL('.' + rel, root);
   if (!existsSync(file)) { res.writeHead(404); res.end(); return; }
   const ext = rel.slice(rel.lastIndexOf('.'));
-  res.writeHead(200, { 'content-type': types[ext] || 'application/octet-stream', 'cache-control': 'no-store' });
+  res.writeHead(200, { 'content-type': types[ext] || 'application/octet-stream', 'cache-control': cacheHeader(rel) });
   res.end(readFileSync(file));
 });
 
@@ -421,7 +426,7 @@ try {
     await page.reload({ waitUntil: 'domcontentloaded' });
     const before = await page.evaluate(() => localStorage.getItem('pd_horses'));
     const text = await page.locator('.hero__rain').innerText();
-    check(label + ': Nässehinweis in der Hero-Karte', text.includes('Wasser abhält'), text);
+    check(label + ': Nässehinweis in der Hero-Karte', text.includes('Wasser abhält') && text.includes('mm/h') && text.includes('gegen'), text);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     check(label + ': Nässehinweis ohne horizontales Überlaufen', overflow <= 1, String(overflow));
     const after = await page.evaluate(() => localStorage.getItem('pd_horses'));
@@ -473,7 +478,7 @@ try {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 8000 });
     const before = await page.evaluate(() => localStorage.getItem('pd_horses'));
-    const swText = readFileSync(new URL('../sw.js', import.meta.url), 'utf8').replaceAll('stalllaterne-v6', 'stalllaterne-v6b');
+    const swText = readFileSync(new URL('../sw.js', import.meta.url), 'utf8').replace(/const CACHE = 'stalllaterne-([^']+)'/, "const CACHE = 'stalllaterne-$1b'");
     overrides.set('/sw.js', swText);
     await page.evaluate(async () => {
       const reg = await navigator.serviceWorker.getRegistration();
@@ -486,11 +491,55 @@ try {
     check('handy: Update-Hinweis ohne horizontales Überlaufen', overflow <= 1, String(overflow));
     check('Update-Hinweis schreibt das Profil nicht', (await page.evaluate(() => localStorage.getItem('pd_horses'))) === before, '');
     await page.screenshot({ path: '/tmp/stall-update-handy.png' });
+    await page.locator('#btnSettings').click();
+    await page.locator('#btnReloadApp').click();
+    const guarded = await page.locator('#updateBanner').innerText();
+    const dialogOpen = await page.locator('#settingsModalBackdrop').isVisible();
+    check('Neu laden wartet, solange ein Fenster offen ist', guarded.includes('Fenster') && dialogOpen, guarded);
+    await page.keyboard.press('Escape');
     overrides.delete('/sw.js');
     await page.locator('#btnReloadApp').click();
     await page.waitForLoadState('domcontentloaded');
     check('Neu laden lässt das Profil bytegleich', (await page.evaluate(() => localStorage.getItem('pd_horses'))) === before, '');
     await page.close();
+  }
+
+  {
+    const context = await browser.newContext();
+    const page = await context.newPage({ viewport: desktop });
+    longCache = true;
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => navigator.serviceWorker && navigator.serviceWorker.controller, null, { timeout: 8000 });
+    const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8').replace('<title>Stalllaterne', '<title>Stalllaterne-neu');
+    overrides.set('/index.html', html);
+    const swText = readFileSync(new URL('../sw.js', import.meta.url), 'utf8').replace(/const CACHE = 'stalllaterne-[^']+'/, "const CACHE = 'stalllaterne-httptest'");
+    overrides.set('/sw.js', swText);
+    await page.evaluate(async () => {
+      const reg = await navigator.serviceWorker.getRegistration();
+      await reg.update();
+    });
+    let fresh = false;
+    try {
+      await page.waitForFunction(async () => {
+        if (!(await caches.keys()).includes('stalllaterne-httptest')) return false;
+        const cache = await caches.open('stalllaterne-httptest');
+        const res = await cache.match('./index.html');
+        return !!(res && (await res.text()).includes('Stalllaterne-neu'));
+      }, null, { timeout: 8000 });
+      fresh = true;
+    } catch (err) {
+      fresh = false;
+    }
+    check('Neue Version holt Dateien am HTTP-Cache vorbei', fresh, '');
+    const horses = JSON.stringify([luna]);
+    await page.evaluate((stored) => localStorage.setItem('pd_horses', stored), horses);
+    const before = await page.evaluate(() => localStorage.getItem('pd_horses'));
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    check('Frischer Cache lässt das Profil bytegleich', (await page.evaluate(() => localStorage.getItem('pd_horses'))) === before, '');
+    overrides.delete('/index.html');
+    overrides.delete('/sw.js');
+    longCache = false;
+    await context.close();
   }
 } finally {
   await browser.close();

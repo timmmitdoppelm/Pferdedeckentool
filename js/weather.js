@@ -210,11 +210,24 @@ export const WeatherNormalizer = {
 
 const MIN_NIGHT_POINTS = 4;
 
-export async function loadHorseWeather(horse) {
+export function locationGroupKey(latitude, longitude) {
+  const lat = Number(latitude);
+  const lon = Number(longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return '';
+  return (Math.round(lat * 100) / 100).toFixed(2) + ',' + (Math.round(lon * 100) / 100).toFixed(2);
+}
+
+export async function fetchLocationWeather(lat, lon) {
   const [forecastRaw, spreadRaw] = await Promise.all([
-    WeatherAPI.getForecast(horse.location.latitude, horse.location.longitude),
-    WeatherAPI.getModelSpread(horse.location.latitude, horse.location.longitude).catch(() => null),
+    WeatherAPI.getForecast(lat, lon),
+    WeatherAPI.getModelSpread(lat, lon).catch(() => null),
   ]);
+  return { forecastRaw, spreadRaw };
+}
+
+export function weatherForHorse(horse, bundle) {
+  const forecastRaw = bundle.forecastRaw;
+  const spreadRaw = bundle.spreadRaw;
   const hourly = WeatherNormalizer.normalizeOpenMeteo(forecastRaw);
   const nightBounds = WeatherNormalizer.findNights(forecastRaw, 3);
   if (nightBounds.length === 0) throw new Error('Keine Sonnenauf-/-untergangszeiten in den Wetterdaten.');
@@ -241,4 +254,30 @@ export async function loadHorseWeather(horse) {
     return { sunset, sunrise, result, rawWeather };
   });
   return { result: nights[0].result, rawWeather: nights[0].rawWeather, nights, updatedAt: Date.now(), failed: false };
+}
+
+export async function loadHorseWeather(horse) {
+  const bundle = await fetchLocationWeather(horse.location.latitude, horse.location.longitude);
+  return weatherForHorse(horse, bundle);
+}
+
+export async function loadHorsesWeather(horses) {
+  const groups = new Map();
+  for (const horse of horses || []) {
+    if (!horse || !horse.location) continue;
+    const key = locationGroupKey(horse.location.latitude, horse.location.longitude);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(horse);
+  }
+  const results = [];
+  for (const group of groups.values()) {
+    const origin = group[0];
+    try {
+      const bundle = await fetchLocationWeather(origin.location.latitude, origin.location.longitude);
+      for (const horse of group) results.push({ id: horse.id, ok: true, cache: weatherForHorse(horse, bundle) });
+    } catch (error) {
+      for (const horse of group) results.push({ id: horse.id, ok: false, error });
+    }
+  }
+  return results;
 }
