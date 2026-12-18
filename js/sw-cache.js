@@ -7,19 +7,25 @@ async function matchCached(cache, request, isNavigate) {
   return (await cache.match('./index.html')) || (await cache.match('./')) || null;
 }
 
-async function respondFromCacheOrNetwork({ request, cache, fetchImpl, timeoutMs, isNavigate, waitUntil }) {
+function mayStore(request, canUpdateCache) {
+  return typeof canUpdateCache === 'function' && canUpdateCache(request);
+}
+
+async function respondFromCacheOrNetwork({ request, cache, fetchImpl, timeoutMs, isNavigate, waitUntil, canUpdateCache }) {
   const cached = await matchCached(cache, request, isNavigate);
+  if (cached && !mayStore(request, canUpdateCache)) return cached;
+
   let networkResponse = null;
   const network = Promise.resolve()
     .then(() => fetchImpl(request))
     .then((fresh) => {
       networkResponse = fresh;
-      if (fresh && fresh.ok) {
+      if (fresh && fresh.ok && mayStore(request, canUpdateCache)) {
         const stored = typeof fresh.clone === 'function' ? fresh.clone() : fresh;
         waitUntil(Promise.resolve(cache.put(request, stored)).catch(() => {}));
         return fresh;
       }
-      return null;
+      return fresh && fresh.ok ? fresh : null;
     })
     .catch(() => null);
 

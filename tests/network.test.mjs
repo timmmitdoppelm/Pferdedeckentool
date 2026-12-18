@@ -31,26 +31,47 @@ function ok(body) {
 check('Frist für eigene Dateien ist drei Sekunden', NETWORK_RACE_MS === 3000, String(NETWORK_RACE_MS));
 
 {
-  const cache = memoryCache([['http://app/', ok('cached')]]);
+  const cache = memoryCache([
+    ['http://app/js/ui.js', ok('export { render }')],
+    ['http://app/js/engine.js', ok('export function computeBlanketRecommendation() {}')],
+  ]);
+  let fetches = 0;
+  const fetchImpl = () => {
+    fetches += 1;
+    return fetches === 1 ? Promise.resolve(ok('export { renderV2 }')) : Promise.reject(new Error('Netz weg'));
+  };
+  const ui = await respondFromCacheOrNetwork({
+    request: { url: 'http://app/js/ui.js', mode: 'same-origin' },
+    cache, fetchImpl, timeoutMs: 40, isNavigate: false, waitUntil: () => {}, canUpdateCache: () => false,
+  });
+  const engine = await respondFromCacheOrNetwork({
+    request: { url: 'http://app/js/engine.js', mode: 'same-origin' },
+    cache, fetchImpl, timeoutMs: 40, isNavigate: false, waitUntil: () => {}, canUpdateCache: () => false,
+  });
+  const stillPaired = ui.body.includes('render }') && engine.body.includes('computeBlanketRecommendation')
+    && cache.store.get('http://app/js/ui.js').body.includes('render }')
+    && cache.store.get('http://app/js/engine.js').body.includes('computeBlanketRecommendation');
+  check('Halb fehlgeschlagenes Update lässt die App-Dateien zusammen', fetches === 0 && stillPaired, 'Abrufe ' + fetches);
+}
+
+{
+  const cache = memoryCache([['http://app/extra.txt', ok('cached')]]);
   let finish;
   const fetchImpl = () => new Promise((resolve) => { finish = () => resolve(ok('fresh')); });
   const waits = [];
   const started = Date.now();
   const result = await respondFromCacheOrNetwork({
-    request: { url: 'http://app/', mode: 'navigate' },
-    cache,
-    fetchImpl,
-    timeoutMs: 40,
-    isNavigate: true,
+    request: { url: 'http://app/extra.txt', mode: 'same-origin' },
+    cache, fetchImpl, timeoutMs: 40, isNavigate: false,
     waitUntil: (work) => waits.push(Promise.resolve(work)),
+    canUpdateCache: () => true,
   });
   const elapsed = Date.now() - started;
-  check('Lie-Fi liefert den Cache sofort', result.body === 'cached' && elapsed < 40, result.body + ' nach ' + elapsed + ' ms');
-  check('Der hängende Abruf bleibt vorgemerkt', waits.length >= 1, String(waits.length));
+  check('Lie-Fi liefert eine Nicht-App-Datei sofort aus dem Cache', result.body === 'cached' && elapsed < 40, result.body + ' nach ' + elapsed + ' ms');
   finish();
   await Promise.all(waits);
   await Promise.all(waits);
-  check('Die spätere Antwort landet im Cache', cache.store.get('http://app/').body === 'fresh', cache.store.get('http://app/').body);
+  check('Nur eine Nicht-App-Datei wird im Hintergrund ersetzt', cache.store.get('http://app/extra.txt').body === 'fresh', cache.store.get('http://app/extra.txt').body);
 }
 
 {
@@ -78,6 +99,7 @@ check('Frist für eigene Dateien ist drei Sekunden', NETWORK_RACE_MS === 3000, S
     timeoutMs: 500,
     isNavigate: false,
     waitUntil: (work) => waits.push(Promise.resolve(work)),
+    canUpdateCache: () => true,
   });
   await Promise.all(waits);
   await Promise.all(waits);

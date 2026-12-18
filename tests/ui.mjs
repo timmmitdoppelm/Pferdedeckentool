@@ -18,10 +18,18 @@ const types = {
 };
 
 let stall = false;
+const overrides = new Map();
 const server = createServer((req, res) => {
   if (stall) return;
   const path = decodeURIComponent((req.url || '/').split('?')[0]);
   const rel = path === '/' ? '/index.html' : path;
+  if (overrides.has(rel)) {
+    const body = overrides.get(rel);
+    const ext = rel.slice(rel.lastIndexOf('.'));
+    res.writeHead(200, { 'content-type': types[ext] || 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(body);
+    return;
+  }
   if (rel.includes('..')) { res.writeHead(400); res.end(); return; }
   const file = new URL('.' + rel, root);
   if (!existsSync(file)) { res.writeHead(404); res.end(); return; }
@@ -266,7 +274,9 @@ try {
       await page.reload({ waitUntil: 'domcontentloaded' });
       const stored = await page.evaluate(() => localStorage.getItem('pd_horses'));
       check(label + ': vorhandenes Profil bleibt bytegleich', stored === legacyJson, stored);
-      check(label + ': Alma und 100 g ohne neues Anlegen', (await page.locator('#view-wetter').innerText()).includes('Alma') && (await page.locator('.hero__grams').innerText()).includes('100'), await page.locator('#view-wetter').innerText());
+      const wetterText = await page.locator('#view-wetter').innerText();
+      check(label + ': Alma und 100 g ohne neues Anlegen', wetterText.includes('Alma') && (await page.locator('.hero__grams').innerText()).includes('100'), wetterText);
+      check(label + ': trockene Nacht ohne Nässehinweis', !wetterText.includes('Wasser abhält'), '');
       check(label + ': altes Profil ohne Seitenfehler', errors.length === 0, errors.join(' | '));
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       check(label + ': altes Profil ohne horizontales Überlaufen', overflow <= 1, String(overflow));
@@ -371,6 +381,115 @@ try {
     if (loaded) check('Lie-Fi zeigt die gespeicherte Seite', elapsed < 3000, elapsed + ' ms');
     const after = await page.evaluate(() => localStorage.getItem('pd_horses')).catch(() => null);
     check('Lie-Fi lässt das Profil bytegleich', after === before, after);
+    await page.close();
+  }
+
+  for (const [label, viewport] of [['desktop', desktop], ['handy', mobile]]) {
+    const page = await browser.newPage({ viewport });
+    const horses = JSON.stringify([luna]);
+    const cache = {
+      h_luna: {
+        updatedAt: Date.now(),
+        failed: false,
+        result: {
+          blanket: { point: 100, range: [100, 100] },
+          confidence: { level: 'high', score: 90 },
+          curve: { min: 3, mean: 4, max: 6, median: 4, maxCoolingRate: 0 },
+          rawInsulation: 100,
+        },
+        rawWeather: {
+          sunset: Date.now() - 3600000,
+          sunrise: Date.now() + 8 * 3600000,
+          minActualNight: 3,
+          minApparentNight: 1,
+          maxWindNight: 28,
+          precipProbNight: 80,
+          chartPoints: [
+            { t: Date.now(), temperature: 3, apparentTemperature: 1, precipitation: 1.2 },
+            { t: Date.now() + 3600000, temperature: 2, apparentTemperature: 0, precipitation: 0.4 },
+          ],
+        },
+      },
+    };
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.evaluate(({ horses, cache }) => {
+      localStorage.setItem('pd_horses', horses);
+      localStorage.setItem('pd_selectedHorseId', JSON.stringify('h_luna'));
+      localStorage.setItem('pd_settings', JSON.stringify({ autoRefresh: false, intervalMinutes: 30 }));
+      localStorage.setItem('pd_weatherCache', JSON.stringify(cache));
+    }, { horses, cache });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const before = await page.evaluate(() => localStorage.getItem('pd_horses'));
+    const text = await page.locator('.hero__rain').innerText();
+    check(label + ': Nässehinweis in der Hero-Karte', text.includes('Wasser abhält'), text);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    check(label + ': Nässehinweis ohne horizontales Überlaufen', overflow <= 1, String(overflow));
+    const after = await page.evaluate(() => localStorage.getItem('pd_horses'));
+    check(label + ': Nässehinweis schreibt das Profil nicht', after === before, after);
+    await page.screenshot({ path: `/tmp/stall-rain-${label}.png` });
+    await page.close();
+  }
+
+  {
+    const page = await browser.newPage({ viewport: desktop });
+    const errors = [];
+    page.on('pageerror', (err) => errors.push(String(err)));
+    const horses = JSON.stringify([luna]);
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.evaluate((horses) => {
+      localStorage.setItem('pd_horses', horses);
+      localStorage.setItem('pd_selectedHorseId', JSON.stringify('h_luna'));
+      localStorage.setItem('pd_settings', JSON.stringify({ autoRefresh: false, intervalMinutes: 30 }));
+    }, horses);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 8000 });
+    const before = await page.evaluate(() => localStorage.getItem('pd_horses'));
+    overrides.set('/js/engine.js', 'export const broken = 1;\n');
+    errors.length = 0;
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: 8000 });
+    const text = await page.locator('body').innerText();
+    const cachedEngine = await page.evaluate(async () => {
+      const names = await caches.keys();
+      const cache = await caches.open(names[names.length - 1]);
+      const res = await cache.match('./js/engine.js');
+      return res ? res.text() : '';
+    });
+    check('Kaputtes engine.js im Netz startet die App weiter', text.includes('Stalllaterne') && errors.length === 0 && cachedEngine.includes('computeBlanketRecommendation'), errors.join(' | '));
+    const after = await page.evaluate(() => localStorage.getItem('pd_horses'));
+    check('Kaputtes Update lässt das Profil bytegleich', after === before, after);
+    overrides.delete('/js/engine.js');
+    await page.close();
+  }
+
+  {
+    const page = await browser.newPage({ viewport: mobile });
+    const horses = JSON.stringify([luna]);
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.evaluate((horses) => {
+      localStorage.setItem('pd_horses', horses);
+      localStorage.setItem('pd_selectedHorseId', JSON.stringify('h_luna'));
+      localStorage.setItem('pd_settings', JSON.stringify({ autoRefresh: false, intervalMinutes: 30 }));
+    }, horses);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 8000 });
+    const before = await page.evaluate(() => localStorage.getItem('pd_horses'));
+    const swText = readFileSync(new URL('../sw.js', import.meta.url), 'utf8').replaceAll('stalllaterne-v6', 'stalllaterne-v6b');
+    overrides.set('/sw.js', swText);
+    await page.evaluate(async () => {
+      const reg = await navigator.serviceWorker.getRegistration();
+      await reg.update();
+    });
+    await page.waitForSelector('#updateBanner', { timeout: 8000 });
+    const banner = await page.locator('#updateBanner').innerText();
+    check('Neue Version bietet neu laden an', banner.includes('Neue Version verfügbar') && banner.includes('Neu laden'), banner);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    check('handy: Update-Hinweis ohne horizontales Überlaufen', overflow <= 1, String(overflow));
+    check('Update-Hinweis schreibt das Profil nicht', (await page.evaluate(() => localStorage.getItem('pd_horses'))) === before, '');
+    await page.screenshot({ path: '/tmp/stall-update-handy.png' });
+    overrides.delete('/sw.js');
+    await page.locator('#btnReloadApp').click();
+    await page.waitForLoadState('domcontentloaded');
+    check('Neu laden lässt das Profil bytegleich', (await page.evaluate(() => localStorage.getItem('pd_horses'))) === before, '');
     await page.close();
   }
 } finally {

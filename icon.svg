@@ -1,4 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="28" fill="#171D27"/>
-  <text x="64" y="86" text-anchor="middle" font-size="72">🐴</text>
+  <rect width="128" height="128" fill="#171D27"/>
+  <circle cx="64" cy="66" r="28" fill="#2A2118"/>
+  <circle cx="64" cy="18" r="7" fill="none" stroke="#E3A857" stroke-width="3"/>
+  <rect x="62" y="24" width="4" height="10" fill="#E3A857"/>
+  <polygon points="42,38 86,38 78,46 50,46" fill="#E3A857"/>
+  <rect x="46" y="46" width="36" height="44" rx="6" fill="#C4893A"/>
+  <rect x="54" y="54" width="20" height="28" rx="3" fill="#F6E2B8"/>
+  <polygon points="64,58 70,70 64,80 58,70" fill="#E07A32"/>
+  <rect x="44" y="88" width="40" height="10" rx="3" fill="#E3A857"/>
 </svg>

@@ -428,6 +428,8 @@ function renderResultBlock(horse, cache) {
     '<div class="' + gramsClass + '">🧥 ' + gramsText + '<span class="unit">g</span></div>';
   if (b.point === null) html += '<div class="hero__range">Empfohlene Spanne · Unsicherheit etwas höher</div>';
   else html += '<div class="hero__range">Für diese Nacht erscheint eine Decke im Bereich um ' + b.point + ' g als passende Orientierung.</div>';
+  const rainHint = rainBlanketHint(rawW);
+  if (rainHint) html += '<p class="hero__rain">' + escapeHtml(rainHint) + '</p>';
 
   html += '<div class="hero__chips">' +
     '<div class="chip"><span class="lab">🌡️ Tatsächlich</span>' + fmtTemp(r.curve.min) + '</div>' +
@@ -613,6 +615,21 @@ function safeRender() {
 function fmtPrecip(p) {
   return typeof p === 'number' && Number.isFinite(p) ? 'max ' + Math.round(p) + ' %' : 'keine Angabe';
 }
+function rainBlanketHint(raw) {
+  if (!raw) return '';
+  const prob = typeof raw.precipProbNight === 'number' && Number.isFinite(raw.precipProbNight) ? raw.precipProbNight : null;
+  const wind = typeof raw.maxWindNight === 'number' && Number.isFinite(raw.maxWindNight) ? raw.maxWindNight : 0;
+  let mm = 0;
+  if (Array.isArray(raw.chartPoints)) {
+    raw.chartPoints.forEach((p) => {
+      if (p && typeof p.precipitation === 'number' && p.precipitation > mm) mm = p.precipitation;
+    });
+  }
+  const rainy = (prob !== null && prob >= 60) || mm >= 1;
+  const windAndRain = wind >= 20 && ((prob !== null && prob >= 40) || mm >= 0.3);
+  if (!rainy && !windAndRain) return '';
+  return 'Es kann nass werden. Ob die Decke Wasser abhält, zählt hier oft mehr als die Grammzahl.';
+}
 function horseCacheIsFresh(horse) {
   const cache = AppStorage.getWeatherCache()[horse.id];
   if (!cache || !cache.updatedAt || (cache.failed && !cache.result)) return false;
@@ -788,7 +805,28 @@ function init() {
     if (document.visibilityState === 'visible') maybeAutoRefresh();
   });
   if ('serviceWorker' in navigator) {
+    let hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController) { hadController = true; return; }
+      showUpdateBanner();
+    });
     navigator.serviceWorker.register('sw.js', { scope: './' }).catch(() => {});
   }
+}
+function showUpdateBanner() {
+  if (document.getElementById('updateBanner')) return;
+  const bar = document.createElement('div');
+  bar.id = 'updateBanner';
+  bar.className = 'update-banner';
+  bar.setAttribute('role', 'status');
+  const text = document.createElement('span');
+  text.textContent = 'Neue Version verfügbar.';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'btnReloadApp';
+  button.textContent = 'Neu laden';
+  button.addEventListener('click', () => location.reload());
+  bar.append(text, button);
+  document.body.prepend(bar);
 }
 init();
