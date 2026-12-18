@@ -33,6 +33,7 @@ function uid() { return 'h_' + Date.now().toString(36) + Math.random().toString(
 
 function showToast(message, tone) {
   const host = document.getElementById('toastHost');
+  host.setAttribute('aria-live', 'polite');
   const el = document.createElement('div');
   el.className = tone === 'quiet' ? 'toast toast--quiet' : 'toast';
   el.textContent = message;
@@ -50,6 +51,9 @@ function fmtTemp(t) {
 }
 
 const HOUSING_LABEL = { closed: 'Geschlossene Box', paddock: 'Paddockbox', open: 'Offen / Weide' };
+const CLIPPING_LABEL = { none: 'Nicht geschoren', partial: 'Teilgeschoren', full: 'Vollständig geschoren' };
+const COAT_LABEL = { low: 'Wenig', normal: 'Normal', high: 'Stark' };
+function housingLabel(value) { return HOUSING_LABEL[value] || 'Haltungsform prüfen'; }
 
 /* =========================================================================
    TEIL 7 — TABS
@@ -62,8 +66,7 @@ function switchTab(tab) {
     b.classList.toggle('active', on);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
     b.tabIndex = on ? 0 : -1;
-    if (on) b.setAttribute('aria-current', 'page');
-    else b.removeAttribute('aria-current');
+    b.removeAttribute('aria-current');
   });
 }
 document.querySelector('.tabbar').addEventListener('click', (e) => {
@@ -72,13 +75,17 @@ document.querySelector('.tabbar').addEventListener('click', (e) => {
   switchTab(btn.dataset.tab);
 });
 document.querySelector('.tabbar').addEventListener('keydown', (e) => {
-  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
   const tabs = [...document.querySelectorAll('.tabbar button')];
   const index = tabs.indexOf(document.activeElement);
   if (index < 0) return;
+  let nextIndex = -1;
+  if (e.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+  else if (e.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
+  else if (e.key === 'Home') nextIndex = 0;
+  else if (e.key === 'End') nextIndex = tabs.length - 1;
+  if (nextIndex < 0) return;
   e.preventDefault();
-  const direction = e.key === 'ArrowRight' ? 1 : -1;
-  const next = tabs[(index + direction + tabs.length) % tabs.length];
+  const next = tabs[nextIndex];
   next.focus();
   switchTab(next.dataset.tab);
 });
@@ -93,8 +100,9 @@ function renderHorseList() {
     return;
   }
   list.innerHTML = '';
+  const weather = AppStorage.getWeatherCache();
   App.horses.forEach((horse) => {
-    const cache = AppStorage.getWeatherCache()[horse.id];
+    const cache = weather[horse.id];
     let valueText = '—';
     let accent = '';
     if (cache && cache.result && cache.result.blanket) {
@@ -108,10 +116,17 @@ function renderHorseList() {
     row.innerHTML =
       '<div class="row__main">' +
         '<div class="row__title">🐴 ' + escapeHtml(horse.name) + '</div>' +
-        '<div class="row__sub">' + (HOUSING_LABEL[horse.housing] || 'Haltungsform prüfen') + (horse.location ? ' · ' + escapeHtml(horse.location.displayName || horse.location.shortName || '') : ' · Kein Standort hinterlegt') + '</div>' +
+        '<div class="row__sub">' + housingLabel(horse.housing) + (horse.location ? ' · ' + escapeHtml(horse.location.displayName || horse.location.shortName || '') : ' · Kein Standort hinterlegt') + '</div>' +
       '</div>' +
       '<div class="row__value">' + valueText + '</div>';
+    row.setAttribute('role', 'button');
+    row.tabIndex = 0;
     row.addEventListener('click', () => openHorseModal(horse.id));
+    row.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      openHorseModal(horse.id);
+    });
     list.appendChild(row);
   });
 }
@@ -129,7 +144,11 @@ function openHorseModal(horseId) {
   const values = horse ? { housing: horse.housing, clipping: horse.clipping, coat: horse.coat, ageGroup: horse.ageGroup, bodyCondition: horse.bodyCondition, sensitivity: horse.sensitivity } : defaults;
   document.querySelectorAll('#horseForm .seg').forEach((seg) => {
     const field = seg.dataset.field;
-    seg.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.value === values[field]));
+    seg.querySelectorAll('button').forEach((b) => {
+      const on = b.dataset.value === values[field];
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
   });
 
   document.getElementById('hName').value = horse ? horse.name : '';
@@ -152,46 +171,65 @@ document.getElementById('btnCancelHorse').addEventListener('click', closeHorseMo
 document.querySelectorAll('#horseForm .seg').forEach((seg) => {
   seg.addEventListener('click', (e) => {
     const btn = e.target.closest('button'); if (!btn) return;
-    seg.querySelectorAll('button').forEach((b) => b.classList.remove('active'));
+    seg.querySelectorAll('button').forEach((b) => {
+      b.classList.remove('active');
+      b.setAttribute('aria-pressed', 'false');
+    });
     btn.classList.add('active');
+    btn.setAttribute('aria-pressed', 'true');
   });
 });
 
 let geoDebounce = null;
 let geoSeq = 0;
+function chooseLocation(result, box) {
+  App.formLocation = result;
+  document.getElementById('hLocationSelected').textContent = '📍 ' + result.displayName;
+  document.getElementById('hLat').value = result.latitude;
+  document.getElementById('hLon').value = result.longitude;
+  box.innerHTML = '';
+  document.getElementById('hLocationQuery').value = '';
+}
+async function runLocationSearch(q, explicit) {
+  const seq = ++geoSeq;
+  if (q.trim().length < 3) { document.getElementById('geoResults').innerHTML = ''; return; }
+  try {
+    const results = await searchLocation(q, { explicit: !!explicit });
+    if (seq !== geoSeq) return;
+    const box = document.getElementById('geoResults');
+    box.innerHTML = '';
+    results.forEach((r) => {
+      const el = document.createElement('div');
+      el.className = 'geo-result';
+      el.setAttribute('role', 'button');
+      el.tabIndex = 0;
+      el.innerHTML = '📍 ' + escapeHtml(r.shortName) + '<small>' + escapeHtml(r.displayName) + '</small>';
+      const choose = () => chooseLocation(r, box);
+      el.addEventListener('click', choose);
+      el.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        choose();
+      });
+      box.appendChild(el);
+    });
+    if (results.length === 0) box.innerHTML = '<div class="geo-result subtle">Keine Treffer. Mit der Eingabetaste suchst du zusätzlich über OpenStreetMap, oder du trägst Koordinaten ein.</div>';
+  } catch (err) {
+    if (seq !== geoSeq) return;
+    document.getElementById('geoResults').innerHTML = '<div class="geo-result subtle">⚠️ ' + (err.allFailed ? 'Standortsuche derzeit nicht erreichbar.' : 'Kein Treffer gefunden.') +
+      ' Versuche „PLZ Ort", füge Koordinaten ein (z. B. 49.1427, 9.2109) oder nutze „Aktuellen Standort verwenden".<small>' + escapeHtml(err.message) + '</small></div>';
+  }
+}
 document.getElementById('hLocationQuery').addEventListener('input', (e) => {
   clearTimeout(geoDebounce);
   const q = e.target.value;
-  const seq = ++geoSeq;
-  geoDebounce = setTimeout(async () => {
-    if (seq !== geoSeq) return;
-    if (q.trim().length < 3) { document.getElementById('geoResults').innerHTML = ''; return; }
-    try {
-      const results = await searchLocation(q);
-      if (seq !== geoSeq) return;
-      const box = document.getElementById('geoResults');
-      box.innerHTML = '';
-      results.forEach((r) => {
-        const el = document.createElement('div');
-        el.className = 'geo-result';
-        el.innerHTML = '📍 ' + escapeHtml(r.shortName) + '<small>' + escapeHtml(r.displayName) + '</small>';
-        el.addEventListener('click', () => {
-          App.formLocation = r;
-          document.getElementById('hLocationSelected').textContent = '📍 ' + r.displayName;
-          document.getElementById('hLat').value = r.latitude;
-          document.getElementById('hLon').value = r.longitude;
-          box.innerHTML = '';
-          document.getElementById('hLocationQuery').value = '';
-        });
-        box.appendChild(el);
-      });
-      if (results.length === 0) box.innerHTML = '<div class="geo-result subtle">Keine Treffer. Versuche einen anderen Suchbegriff oder trage die Koordinaten manuell ein.</div>';
-    } catch (err) {
-      if (seq !== geoSeq) return;
-      document.getElementById('geoResults').innerHTML = '<div class="geo-result subtle">⚠️ ' + (err.allFailed ? 'Standortsuche derzeit nicht erreichbar.' : 'Kein Treffer gefunden.') +
-        ' Versuche „PLZ Ort", füge Koordinaten ein (z. B. 49.1427, 9.2109) oder nutze „Aktuellen Standort verwenden".<small>' + escapeHtml(err.message) + '</small></div>';
-    }
-  }, 450);
+  geoDebounce = setTimeout(() => runLocationSearch(q, false), 450);
+});
+document.getElementById('hLocationQuery').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  clearTimeout(geoDebounce);
+  runLocationSearch(e.target.value, true);
 });
 
 
@@ -207,7 +245,7 @@ document.getElementById('btnUseGeo').addEventListener('click', () => {
     box.innerHTML = '';
   }, (e) => {
     box.innerHTML = '<div class="geo-result subtle">⚠️ Standort konnte nicht ermittelt werden (' + (e.code === 1 ? 'Zugriff verweigert' : 'nicht verfügbar') + '). Bitte Ort suchen oder Koordinaten eingeben.</div>';
-  }, { enableHighAccuracy: true, timeout: 10000 });
+  }, { enableHighAccuracy: false, maximumAge: 300000, timeout: 10000 });
 });
 
 function getSegValue(field, previous) {
@@ -218,6 +256,11 @@ function getSegValue(field, previous) {
   return seg.querySelector('button').dataset.value;
 }
 
+function samePlace(a, b) {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return Math.abs(Number(a.latitude) - Number(b.latitude)) < 1e-4 && Math.abs(Number(a.longitude) - Number(b.longitude)) < 1e-4;
+}
 document.getElementById('horseForm').addEventListener('submit', (e) => {
   e.preventDefault();
   const name = document.getElementById('hName').value.trim();
@@ -264,9 +307,15 @@ document.getElementById('horseForm').addEventListener('submit', (e) => {
     showToast(SAVE_FAILED_MESSAGE);
     return;
   }
+  const locationChanged = !samePlace(previous && previous.location, horseData.location);
+  if (locationChanged) AppStorage.deleteHorseData(horseData.id);
+  else {
+    try { recomputeCachedNights(horseData); } catch (err) { console.error(err); }
+  }
   closeHorseModal();
   renderHorseList();
-  if (App.selectedHorseId === horseData.id) refreshWeatherForSelected(true);
+  if (locationChanged) refreshHorses([horseData], App.selectedHorseId === horseData.id);
+  else if (App.selectedHorseId === horseData.id) renderWetterTab();
   showToast('Pferd gespeichert.');
 });
 
@@ -327,7 +376,17 @@ function renderWetterTab() {
   const refreshBtn = document.getElementById('btnRefreshWeather');
   if (refreshBtn) refreshBtn.addEventListener('click', () => refreshWeatherForSelected(true));
 
-  el.querySelectorAll('[data-night]').forEach((row) => row.addEventListener('click', () => { App.nightIdx = parseInt(row.dataset.night, 10); renderWetterTab(); window.scrollTo({ top: 0, behavior: 'smooth' }); }));
+  el.querySelectorAll('[data-night]').forEach((row) => {
+    row.setAttribute('role', 'button');
+    row.tabIndex = 0;
+    const openNight = () => { App.nightIdx = parseInt(row.dataset.night, 10); renderWetterTab(); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+    row.addEventListener('click', openNight);
+    row.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      openNight();
+    });
+  });
   el.querySelectorAll('[data-offset]').forEach((btn) => btn.addEventListener('click', () => adjustBlanketOffset(horse.id, btn.dataset.offset)));
   if (cache && cache.result) { try { const sel = getSelectedNight(cache); drawChart(horse.id, { rawWeather: sel.rawWeather }); } catch (e) { console.error('Diagramm konnte nicht gezeichnet werden:', e); } }
 
@@ -366,8 +425,10 @@ function getSelectedNight(cache) {
 }
 function fmtBlanket(b) {
   if (!b) return '—';
-  if (b.point != null) return b.point + ' g';
-  if (b.range) return b.range[0] + '–' + b.range[1] + ' g';
+  if (typeof b.point === 'number' && Number.isFinite(b.point)) return b.point + ' g';
+  if (Array.isArray(b.range) && b.range.length >= 2 && typeof b.range[0] === 'number' && typeof b.range[1] === 'number' && Number.isFinite(b.range[0]) && Number.isFinite(b.range[1])) {
+    return b.range[0] + '–' + b.range[1] + ' g';
+  }
   return '—';
 }
 
@@ -412,7 +473,7 @@ function renderResultBlock(horse, cache) {
   }
   const rawW = night.rawWeather;
   const b = r.blanket;
-  const gramsText = b.point != null ? b.point : (b.range ? b.range[0] + '–' + b.range[1] : '—');
+  const gramsText = fmtBlanket(b).replace(/ g$/, '');
   const gramsClass = b.point == null && b.range ? 'hero__grams is-range' : 'hero__grams';
   const moon = moonPhase(night.sunset ? new Date(night.sunset) : new Date());
 
@@ -434,7 +495,7 @@ function renderResultBlock(horse, cache) {
   html += '<div class="hero__chips">' +
     '<div class="chip"><span class="lab">🌡️ Tatsächlich</span>' + fmtTemp(r.curve.min) + '</div>' +
     (rawW ? '<div class="chip"><span class="lab">🥶 Gefühlt</span>' + fmtTemp(rawW.minApparentNight) + '</div>' : '') +
-    '<div class="chip"><span class="lab">🏠</span>' + (HOUSING_LABEL[horse.housing] || 'Haltungsform prüfen') + '</div>' +
+    '<div class="chip"><span class="lab">🏠</span>' + housingLabel(horse.housing) + '</div>' +
     '<div class="chip"><span class="lab">🌙</span>' + moon.icon + ' ' + moon.name + '</div>' +
   '</div>';
 
@@ -471,8 +532,8 @@ function renderResultBlock(horse, cache) {
 }
 
 function renderWhyBlock(horse, r, rawWeather) {
-  const clippingLabel = { none: 'Nicht geschoren', partial: 'Teilgeschoren', full: 'Vollständig geschoren' }[horse.clipping];
-  const coatLabel = { low: 'Wenig', normal: 'Normal', high: 'Stark' }[horse.coat];
+  const clippingLabel = CLIPPING_LABEL[horse.clipping] || 'Schur nicht angegeben';
+  const coatLabel = COAT_LABEL[horse.coat] || 'Fell nicht angegeben';
   const rainNote = rawWeather ? (typeof rawWeather.precipProbNight === 'number' ? ((rawWeather.precipProbNight > 30 ? 'erhöht' : 'gering') + ', höchste Stunde ' + Math.round(rawWeather.precipProbNight) + ' %') : 'keine Wahrscheinlichkeit gemeldet') : '—';
   return '<details class="why">' +
     '<summary>Warum ' + (r.blanket.point !== null ? r.blanket.point + ' g' : r.blanket.range.join('–') + ' g') + '?</summary>' +
@@ -482,7 +543,7 @@ function renderWhyBlock(horse, r, rawWeather) {
       '<div class="why-item"><span class="ic">📊</span><div class="lab">Mittelwert der Nacht (tatsächlich)</div><div class="val">' + fmtTemp(r.curve.mean) + '</div></div>' +
       (rawWeather && typeof rawWeather.modelSpreadDegrees === 'number' ? '<div class="why-item"><span class="ic">🛰️</span><div class="lab">Abweichung der Leitmodelle</div><div class="val">Ø ' + rawWeather.modelSpreadDegrees.toFixed(1).replace('.', ',') + ' °C</div></div>' : '') +
       '<div class="why-item"><span class="ic">💨</span><div class="lab">Wind (Maximum)</div><div class="val">' + (rawWeather ? Math.round(rawWeather.maxWindNight) + ' km/h' : '—') + '</div></div>' +
-      '<div class="why-item"><span class="ic">🏠</span><div class="lab">Haltung</div><div class="val">' + HOUSING_LABEL[horse.housing] + '</div></div>' +
+      '<div class="why-item"><span class="ic">🏠</span><div class="lab">Haltung</div><div class="val">' + housingLabel(horse.housing) + '</div></div>' +
       '<div class="why-item"><span class="ic">🌧️</span><div class="lab">Niederschlag</div><div class="val">' + rainNote + '</div></div>' +
       '<div class="why-item"><span class="ic">🐴</span><div class="lab">Fell / Schur</div><div class="val">' + coatLabel + ' · ' + clippingLabel + '</div></div>' +
     '</div>' +
@@ -679,7 +740,11 @@ function adjustBlanketOffset(horseId, mode) {
     showToast(SAVE_FAILED_MESSAGE);
     return;
   }
-  recomputeCachedNights(horse);
+  try { recomputeCachedNights(horse); }
+  catch (err) {
+    console.error(err);
+    showToast('Die Anpassung ist gespeichert. Die Empfehlung konnte gerade nicht neu gerechnet werden.');
+  }
   renderWetterTab();
   showToast(mode === 'reset' ? 'Persönliche Anpassung zurückgesetzt.' : 'Persönliche Anpassung: ' + (next > 0 ? '+' : '') + next + ' g.');
 }
@@ -702,8 +767,8 @@ function openDialog(backdrop) {
   modalReturnFocus = document.activeElement;
   backdrop.classList.remove('hidden');
   backdrop.setAttribute('aria-hidden', 'false');
-  const focusable = backdrop.querySelector('input, button, textarea, select');
-  if (focusable) focusable.focus();
+  const dialog = backdrop.querySelector('[role="dialog"]');
+  if (dialog) dialog.focus();
 }
 function closeDialog(backdrop) {
   backdrop.classList.add('hidden');
@@ -756,6 +821,7 @@ document.getElementById('importHorses').addEventListener('change', async (e) => 
   const file = e.target.files && e.target.files[0];
   e.target.value = '';
   if (!file) return;
+  if (file.size > 1024 * 1024) { showToast('Die Datei ist größer als 1 MB. Nichts wurde geändert.'); return; }
   let data;
   try { data = JSON.parse(await file.text()); }
   catch (err) { showToast('Die Datei ist kein gültiges JSON. Nichts wurde geändert.'); return; }
@@ -810,8 +876,22 @@ function init() {
   switchTab('wetter');
   maybeAutoRefresh();
   scheduleAutoRefresh();
-  document.addEventListener('visibilitychange', () => {
+  window.addEventListener('online', () => {
     if (document.visibilityState === 'visible') maybeAutoRefresh();
+  });
+  window.addEventListener('storage', (event) => {
+    if (event.key && !String(event.key).startsWith('pd_')) return;
+    App.horses = AppStorage.getHorses();
+    App.selectedHorseId = AppStorage.getSelectedId();
+    App.settings = AppStorage.getSettings();
+    safeRender();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    maybeAutoRefresh();
+    if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
+      navigator.serviceWorker.getRegistration().then((reg) => { if (reg) reg.update(); }).catch(() => {});
+    }
   });
   if ('serviceWorker' in navigator) {
     let hadController = !!navigator.serviceWorker.controller;

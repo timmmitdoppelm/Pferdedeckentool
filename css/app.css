@@ -24,6 +24,13 @@
   .feedback .seg{flex-direction:row;}
 }
 .modal:focus{outline:none;}
+:focus-visible{outline:2px solid var(--frost);outline-offset:2px;}
+button:focus:not(:focus-visible), .row:focus:not(:focus-visible){outline:none;}
+@media (prefers-reduced-motion: reduce){
+  .view.active,.toast,details.why summary:before{animation:none;transition:none;}
+}
+.site-footer{max-width:640px;margin:0 auto;padding:4px 16px 18px;}
+.site-footer p{margin:0;font-size:.8rem;}
 
 /* ==========================================================================
    DESIGN TOKENS
@@ -54,6 +61,7 @@
 }
 *{box-sizing:border-box;}
 html,body{height:100%;}
+html{color-scheme:dark;}
 body{
   margin:0;
   background:var(--dusk-0);
@@ -80,7 +88,7 @@ button{font-family:inherit;}
 .appbar__title{font-family:var(--font-display);font-size:1.15rem;font-weight:500;flex:1;}
 .appbar__title small{display:block;font-family:var(--font-ui);font-size:.72rem;color:var(--ink-faint);font-weight:500;margin-top:1px;}
 .iconbtn{
-  width:38px;height:38px;border-radius:50%;
+  width:44px;height:44px;border-radius:50%;
   border:1px solid var(--line);background:var(--dusk-2);color:var(--ink);
   display:flex;align-items:center;justify-content:center;font-size:1.05rem;cursor:pointer;
 }
@@ -182,13 +190,13 @@ label{display:block;font-size:.82rem;color:var(--ink-dim);margin:14px 0 6px;font
 label:first-child{margin-top:0;}
 input[type=text],input[type=search],input[type=number],select,textarea{
   width:100%;background:var(--dusk-2);border:1px solid var(--line);color:var(--ink);
-  border-radius:10px;padding:11px 12px;font-size:.95rem;font-family:inherit;
+  border-radius:10px;padding:11px 12px;font-size:1rem;font-family:inherit;
 }
 input:focus,select:focus,textarea:focus{outline:2px solid var(--frost);outline-offset:1px;}
 .seg{display:flex;gap:8px;flex-wrap:wrap;}
 .seg button{
   flex:1;min-width:90px;background:var(--dusk-2);border:1px solid var(--line);color:var(--ink-dim);
-  border-radius:10px;padding:10px 8px;font-size:.85rem;cursor:pointer;
+  border-radius:10px;padding:12px 8px;min-height:44px;font-size:.85rem;cursor:pointer;
 }
 .seg button.active{background:rgba(227,168,87,.14);border-color:var(--straw);color:var(--straw);font-weight:600;}
 .btn{
@@ -258,7 +266,7 @@ table.blanket-table td:first-child{color:var(--straw);font-weight:600;width:70px
 .modal{
   background:var(--dusk-1);border:1px solid var(--line);border-radius:18px 18px 0 0;
   padding:20px 18px calc(24px + env(safe-area-inset-bottom,0px));width:100%;max-width:640px;
-  max-height:85vh;overflow-y:auto;
+  max-height:85dvh;overflow-y:auto;
 }
 .modal__handle{width:40px;height:4px;background:var(--line);border-radius:2px;margin:0 auto 14px;}
 

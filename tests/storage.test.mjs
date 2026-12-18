@@ -73,6 +73,37 @@ AppStorage.importBundle({
 const almaAgain = AppStorage.getHorses().find((h) => h.id === 'h_alma');
 check('Import ohne Offset-Feld löscht eine bestehende Anpassung nicht', almaAgain.blanketOffset === 25 && almaAgain.coat === 'low', String(almaAgain.blanketOffset));
 
+const storedBeforeCorrupt = mem.pd_horses;
+mem.pd_horses = '{}';
+const recovered = AppStorage.getHorses();
+check('Kein Array im Speicher legt die Liste nicht lahm', Array.isArray(recovered) && recovered.length === 0 && mem.pd_horses === '{}' && mem.pd_horses_backup === '{}', JSON.stringify(recovered));
+mem.pd_horses = storedBeforeCorrupt;
+delete mem.pd_horses_backup;
+AppStorage.getHorses();
+
+mem.pd_horses = JSON.stringify([null, luna, null]);
+const withoutNulls = AppStorage.getHorses();
+check('Null-Einträge fallen aus der Liste, der Speicher bleibt bis zum Speichern', withoutNulls.length === 1 && withoutNulls[0].name === 'Luna' && mem.pd_horses.includes('null'), String(withoutNulls.length));
+mem.pd_horses = storedBeforeCorrupt;
+AppStorage.getHorses();
+
+AppStorage.saveHorses([luna]);
+AppStorage.getHorses();
+mem.pd_horses = JSON.stringify([luna, { ...luna, id: 'h_tab', name: 'Nino' }]);
+AppStorage.saveHorses([{ ...luna, name: 'Luna neu' }]);
+const mergedNames = AppStorage.getHorses().map((h) => h.name).sort().join(',');
+check('Ein anderer Tab behält ein neu angelegtes Pferd', mergedNames === 'Luna neu,Nino', mergedNames);
+
+mem.pd_weatherCache = 'null';
+check('Wettercache „null“ fällt auf ein leeres Objekt zurück', Object.keys(AppStorage.getWeatherCache()).length === 0);
+mem.pd_settings = JSON.stringify({ autoRefresh: true, intervalMinutes: 5 });
+check('Intervall aus dem Speicher bleibt zwischen 10 und 180 Minuten', AppStorage.getSettings().intervalMinutes === 10, String(AppStorage.getSettings().intervalMinutes));
+const tooMany = AppStorage.importBundle({
+  app: 'stalllaterne', version: 1,
+  horses: Array.from({ length: 201 }, (_, i) => ({ ...luna, id: 'h' + i, name: 'Pferd ' + i })),
+});
+check('Mehr als 200 Profile werden nicht importiert', tooMany.ok === false && !AppStorage.getHorses().some((h) => h.name === 'Pferd 0'), tooMany.message);
+
 if (failures.length) {
   console.error(failures.length + ' Speicher-Tests fehlgeschlagen');
   process.exit(1);

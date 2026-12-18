@@ -147,7 +147,7 @@ function analyzeTemperatureCurve(points) {
 function windMultiplierForHousing(housing) {
   if (housing == null || housing === '') return CALCULATION_CONFIG.housingWindMultiplier.paddock;
   const m = CALCULATION_CONFIG.housingWindMultiplier[housing];
-  if (m === undefined) throw new Error('Unbekannte Haltungsform: ' + housing);
+  if (m === undefined) return CALCULATION_CONFIG.housingWindMultiplier.paddock;
   return m;
 }
 function rainMultiplier(precipitationMm, precipitationProbabilityPct) {
@@ -241,9 +241,10 @@ function durationBonusGrams(durationBelow) {
        + clamp(durationBelow[4] / c4.hoursForFullBonus, 0, 1) * c4.maxGrams;
 }
 function horseModifierSum(horse) {
+  const src = horse && typeof horse === 'object' ? horse : {};
   const m = CALCULATION_CONFIG.horseModifiers;
-  const sum = (m.clipping[horse.clipping] ?? 0) + (m.coat[horse.coat] ?? 0) + (m.ageGroup[horse.ageGroup] ?? 0)
-    + (m.bodyCondition[horse.bodyCondition] ?? 0) + (m.sensitivity[horse.sensitivity] ?? 0);
+  const sum = (m.clipping[src.clipping] ?? 0) + (m.coat[src.coat] ?? 0) + (m.ageGroup[src.ageGroup] ?? 0)
+    + (m.bodyCondition[src.bodyCondition] ?? 0) + (m.sensitivity[src.sensitivity] ?? 0);
   return clamp(sum, -CALCULATION_CONFIG.horseModifierCap, CALCULATION_CONFIG.horseModifierCap);
 }
 function mapToBlanketRange(rawInsulation, level = 'high') {
@@ -311,7 +312,8 @@ function computeBlanketRecommendation({ hourly, sunset, sunrise, housing, horse,
   const effectiveTemp = curve.mean + (peakTemp - curve.mean) * credit;
   const nightRelevance = coldRelevance(effectiveTemp);
   const horseMod = horseModifierSum(horse) * nightRelevance;
-  const personalOffset = (Number.isFinite(Number(horse && horse.blanketOffset)) ? Number(horse.blanketOffset) : 0) * nightRelevance;
+  const offsetRaw = horse && typeof horse === 'object' ? Number(horse.blanketOffset) : NaN;
+  const personalOffset = (Number.isFinite(offsetRaw) ? offsetRaw : 0) * nightRelevance;
   const rawInsulation = clamp(weatherInsulation + horseMod + personalOffset, 0, 350);
   // Modellstreuung senkt die Konfidenz (siehe computeConfidence) und löst ab
   // einem gewissen Grad ihre EIGENE, sachliche Warnung aus (buildWarnings),

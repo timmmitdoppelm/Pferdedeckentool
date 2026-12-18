@@ -2,6 +2,7 @@
 // Ein fehlgeschlagenes Lesen darf sie nicht mit einer leeren Liste überschreiben.
 
 let horseStorageUnreadable = false;
+let horseIdsAtRead = null;
 
 export const SAVE_FAILED_MESSAGE = 'Speichern fehlgeschlagen. Im privaten Fenster oder bei vollem Speicher bleiben die bisherigen Profile unverändert.';
 
@@ -64,6 +65,32 @@ export function sanitizeImportedHorse(horse) {
   return clean;
 }
 
+const HORSES_BACKUP = 'pd_horses_backup';
+const MAX_IMPORTED_HORSES = 200;
+
+function backupHorsesRaw(raw) {
+  try {
+    if (raw && !localStorage.getItem(HORSES_BACKUP)) localStorage.setItem(HORSES_BACKUP, raw);
+  } catch (e) { /* Backup ist nur ein Schutz, kein zweiter Speicherort. */ }
+}
+
+function horseListFromRaw(raw) {
+  if (!raw) return { horses: [], deviant: false, unreadable: false };
+  let parsed;
+  try { parsed = JSON.parse(raw); }
+  catch (e) { return { horses: [], deviant: false, unreadable: true }; }
+  if (!Array.isArray(parsed)) return { horses: [], deviant: true, unreadable: false };
+  const horses = [];
+  let deviant = false;
+  for (const entry of parsed) {
+    const clean = sanitizeImportedHorse(entry);
+    if (!clean) { deviant = true; continue; }
+    horses.push(clean);
+  }
+  if (horses.length !== parsed.length) deviant = true;
+  return { horses, deviant, unreadable: false };
+}
+
 export const AppStorage = {
   KEYS: { horses: 'pd_horses', selected: 'pd_selectedHorseId', settings: 'pd_settings', weatherCache: 'pd_weatherCache' },
   read(key, fallback) {
@@ -86,12 +113,36 @@ export const AppStorage = {
       return false;
     }
   },
-  getHorses() { return this.read(this.KEYS.horses, []); },
+  getHorses() {
+    let raw = null;
+    try { raw = localStorage.getItem(this.KEYS.horses); } catch (e) { raw = null; }
+    const parsed = horseListFromRaw(raw);
+    if (parsed.unreadable) horseStorageUnreadable = true;
+    if (parsed.deviant) backupHorsesRaw(raw);
+    horseIdsAtRead = new Set(parsed.horses.map((h) => h.id));
+    return parsed.horses;
+  },
   saveHorses(horses) {
-    if (horseStorageUnreadable && (!horses || horses.length === 0)) return false;
-    if (horses && horses.length) horseStorageUnreadable = false;
-    const ok = this.write(this.KEYS.horses, horses);
-    if (ok) requestPersistentStorage();
+    const incoming = Array.isArray(horses) ? horses.filter((h) => h && h.id) : [];
+    if (horseStorageUnreadable && incoming.length === 0) return false;
+    let merged = incoming;
+    if (horseIdsAtRead) {
+      let raw = null;
+      try { raw = localStorage.getItem(this.KEYS.horses); } catch (e) { raw = null; }
+      const fresh = horseListFromRaw(raw);
+      const byId = new Map();
+      for (const horse of fresh.horses) {
+        if (!horseIdsAtRead.has(horse.id)) byId.set(horse.id, horse);
+      }
+      for (const horse of incoming) byId.set(horse.id, horse);
+      merged = [...byId.values()];
+    }
+    if (merged.length) horseStorageUnreadable = false;
+    const ok = this.write(this.KEYS.horses, merged);
+    if (ok) {
+      horseIdsAtRead = new Set(merged.map((h) => h.id));
+      requestPersistentStorage();
+    }
     return ok;
   },
   getSelectedId() { return this.read(this.KEYS.selected, null); },
@@ -100,10 +151,15 @@ export const AppStorage = {
     const defaults = { autoRefresh: true, intervalMinutes: 30 };
     const stored = this.read(this.KEYS.settings, defaults);
     if (!stored || typeof stored !== 'object') return defaults;
-    return { autoRefresh: stored.autoRefresh !== false, intervalMinutes: Number.isFinite(stored.intervalMinutes) ? stored.intervalMinutes : defaults.intervalMinutes };
+    const interval = Number(stored.intervalMinutes);
+    return { autoRefresh: stored.autoRefresh !== false, intervalMinutes: Number.isFinite(interval) ? Math.max(10, Math.min(180, interval)) : defaults.intervalMinutes };
   },
   saveSettings(s) { return this.write(this.KEYS.settings, s); },
-  getWeatherCache() { return this.read(this.KEYS.weatherCache, {}); },
+  getWeatherCache() {
+    const stored = this.read(this.KEYS.weatherCache, {});
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {};
+    return stored;
+  },
   saveWeatherCacheFor(horseId, entry) {
     const all = this.getWeatherCache();
     all[horseId] = entry;
@@ -127,6 +183,9 @@ export const AppStorage = {
   importBundle(data) {
     if (!data || data.app !== 'stalllaterne' || data.version !== 1 || !Array.isArray(data.horses)) {
       return { ok: false, message: 'Diese Datei ist kein Stalllaterne-Export.' };
+    }
+    if (data.horses.length > MAX_IMPORTED_HORSES) {
+      return { ok: false, message: 'Die Datei enthält mehr als ' + MAX_IMPORTED_HORSES + ' Profile. Nichts wurde übernommen.' };
     }
     if (horseStorageUnreadable) return { ok: false, message: 'Die vorhandenen Profile konnten nicht gelesen werden. Import abgebrochen, nichts wurde überschrieben.' };
     const accepted = [];
