@@ -28,7 +28,10 @@ const CALCULATION_CONFIG = {
   // Spitze gilt (Nutzerwunsch: 1-2 Stunden; 1,5h als Mittelwert gewählt).
   sustainedWindowHours: 1.5,
   blanketSteps: [0, 50, 100, 150, 200, 250, 300, 350],
-  rangeThresholdGrams: 12,
+  // Liegt der Rohwert mindestens so nah an einer Deckenstufe, bleibt es eine
+  // Zahl. Eine Spanne gibt es nur bei niedriger Konfidenz und deutlichem
+  // Abstand zu beiden Nachbarstufen.
+  clearDistanceGrams: 15,
   confidence: {
     baseScore: 90, perMissingHourPenalty: 4, modelSpreadPenaltyPerDegree: 6,
     forecastHorizonPenaltyPerDay: 5, extremeWeatherPenalty: 15,
@@ -243,7 +246,7 @@ function horseModifierSum(horse) {
     + (m.bodyCondition[horse.bodyCondition] ?? 0) + (m.sensitivity[horse.sensitivity] ?? 0);
   return clamp(sum, -CALCULATION_CONFIG.horseModifierCap, CALCULATION_CONFIG.horseModifierCap);
 }
-function mapToBlanketRange(rawInsulation, uncertaintyBoost = 0) {
+function mapToBlanketRange(rawInsulation, level = 'high') {
   const steps = CALCULATION_CONFIG.blanketSteps;
   const clamped = clamp(rawInsulation, steps[0], steps[steps.length - 1]);
   let lowerIdx = 0;
@@ -252,10 +255,8 @@ function mapToBlanketRange(rawInsulation, uncertaintyBoost = 0) {
   const distToLower = clamped - lower, distToUpper = upper - clamped;
   const nearest = distToLower <= distToUpper ? lower : upper;
   const distToNearest = Math.min(distToLower, distToUpper);
-  // Unsicherheit verkleinert den Radius, in dem auf eine Stufe geschnappt wird.
-  // Vorher wurde sie addiert und unsichere Nächte dadurch auf eine einzelne Zahl gezogen.
-  const snapRadius = Math.max(0, CALCULATION_CONFIG.rangeThresholdGrams - uncertaintyBoost);
-  if (upper > lower && distToNearest > snapRadius) return { point: null, range: [lower, upper] };
+  const betweenBlankets = upper > lower && distToNearest > CALCULATION_CONFIG.clearDistanceGrams;
+  if (level === 'low' && betweenBlankets) return { point: null, range: [lower, upper] };
   return { point: nearest, range: [nearest, nearest] };
 }
 function computeConfidence({ missingHours = 0, modelSpreadDegrees = 0, forecastDays = 0, isExtreme = false }) {
@@ -326,14 +327,7 @@ function computeBlanketRecommendation({ hourly, sunset, sunrise, housing, horse,
     }
     confidence = { score: Math.min(confidence.score, 40), level: 'low', reasons };
   }
-  const uncertaintyBoost = confidence.level === 'low' ? 12 : confidence.level === 'medium' ? 4 : 0;
-  let blanket = mapToBlanketRange(rawInsulation, uncertaintyBoost);
-  if (confidence.level === 'low') {
-    const steps = CALCULATION_CONFIG.blanketSteps;
-    const upperIdx = steps.indexOf(blanket.range[1]);
-    const next = steps[Math.min((upperIdx < 0 ? steps.length - 1 : upperIdx) + 1, steps.length - 1)];
-    blanket = { point: null, range: [blanket.range[0], Math.max(blanket.range[0], next)] };
-  }
+  const blanket = mapToBlanketRange(rawInsulation, confidence.level);
   const warnings = buildWarnings(curve, modelSpreadDegrees, isExtreme);
   if (unreliable) warnings.push('Zu wenige vollständige Wetterstunden für diese Nacht — Empfehlung unzuverlässig.');
   return { curve, windowHours, weatherInsulation, worstWindow, horseModifier: horseMod, rawInsulation, blanket,

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { fetchWithTimeout, loadHorsesWeather, locationGroupKey, parseMeteoTime, WeatherAPI, WeatherNormalizer } from '../js/weather.js';
+import { COMPARISON_MODELS, fetchWithTimeout, loadHorsesWeather, locationGroupKey, parseMeteoTime, WeatherAPI, WeatherNormalizer } from '../js/weather.js';
 
 const failures = [];
 function check(name, cond, detail) {
@@ -82,6 +82,16 @@ herd.push({ ...herd[0], id: 'hfar', clipping: 'none', location: { latitude: 52.5
 const shared = await loadHorsesWeather(herd);
 globalThis.fetch = originalFetch;
 check('Fünf Pferde an zwei Orten brauchen vier Abrufe', sharedCalls === 4 && shared.filter((item) => item.ok).length === 5, sharedCalls + ' Abrufe');
+
+check('Vergleich nutzt die Leitmodelle und nicht GFS', COMPARISON_MODELS.length >= 5 && COMPARISON_MODELS.includes('icon_d2') && COMPARISON_MODELS.includes('ecmwf_ifs') && COMPARISON_MODELS.includes('ecmwf_aifs025_single') && COMPARISON_MODELS.includes('meteofrance_arpege_europe') && COMPARISON_MODELS.includes('ukmo_global_deterministic_10km') && !COMPARISON_MODELS.includes('gfs_seamless'), COMPARISON_MODELS.join(','));
+const spreadCalls = [];
+globalThis.fetch = async (url) => {
+  spreadCalls.push(String(url));
+  return { ok: false, status: 400, json: async () => ({}) };
+};
+await WeatherAPI.getModelSpread(49.14, 9.21);
+globalThis.fetch = originalFetch;
+check('Fällt ein Leitmodell aus, bleibt ein kürzerer Vergleich', spreadCalls.length === 2 && spreadCalls[0].includes('icon_d2') && spreadCalls[0].includes('meteofrance_arpege_europe') && spreadCalls[1].includes('ecmwf_ifs') && !spreadCalls[1].includes('gfs_seamless'), String(spreadCalls.length));
 
 if (failures.length) {
   console.error(failures.length + ' Wetter-Tests fehlgeschlagen');

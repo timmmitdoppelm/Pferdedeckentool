@@ -1,6 +1,18 @@
 import { computeBlanketRecommendation } from './engine.js';
 
 const FULL_FIELDS = 'temperature_2m,apparent_temperature,precipitation,precipitation_probability,rain,snowfall,wind_speed_10m,wind_gusts_10m,relative_humidity_2m,cloud_cover,dew_point_2m,weather_code';
+// Leitmodelle für Mitteleuropa: hochaufgelöstes ICON, ECMWF IFS und AIFS,
+// ARPEGE Europe und das globale UKMO. GFS bleibt draußen, es liegt für diese
+// Region hinter den genannten Modellen.
+export const COMPARISON_MODELS = [
+  'icon_d2',
+  'icon_eu',
+  'ecmwf_ifs',
+  'ecmwf_aifs025_single',
+  'meteofrance_arpege_europe',
+  'ukmo_global_deterministic_10km',
+];
+const COMPARISON_FALLBACK = ['icon_eu', 'ecmwf_ifs', 'ukmo_global_deterministic_10km'];
 const MINIMAL_FIELDS = 'temperature_2m,apparent_temperature,precipitation,precipitation_probability,wind_speed_10m,wind_gusts_10m,relative_humidity_2m';
 
 export function forecastSearchParams(lat, lon, fields, models) {
@@ -81,9 +93,22 @@ export const WeatherAPI = {
     }
   },
   async getModelSpread(lat, lon) {
+    try {
+      const loaded = await this.fetchSpread(lat, lon, COMPARISON_MODELS);
+      if (loaded) return loaded;
+    } catch (e) {
+      if (isTimeout(e)) return null;
+    }
+    try {
+      return await this.fetchSpread(lat, lon, COMPARISON_FALLBACK);
+    } catch (e) {
+      return null;
+    }
+  },
+  async fetchSpread(lat, lon, models) {
     const params = new URLSearchParams({
       latitude: String(lat), longitude: String(lon), hourly: 'temperature_2m',
-      models: 'icon_seamless,gfs_seamless,ecmwf_ifs025', timezone: 'auto', forecast_days: '5', past_days: '1', cell_selection: 'nearest',
+      models: models.join(','), timezone: 'auto', forecast_days: '5', past_days: '1', cell_selection: 'nearest',
     });
     const res = await fetchWithTimeout('https://api.open-meteo.com/v1/forecast?' + params.toString());
     if (!res.ok) return null;

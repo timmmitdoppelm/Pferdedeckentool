@@ -426,8 +426,8 @@ function renderResultBlock(horse, cache) {
     '<div class="hero__eyebrow">' + (night.sunset ? nightLabel(night.sunset) + ' · ' + fmtNightDate(night.sunset, night.sunrise) : 'Heute Nacht') + '</div>' +
     '<div class="hero__horse">🐴 ' + escapeHtml(horse.name) + '</div>' +
     '<div class="' + gramsClass + '">🧥 ' + gramsText + '<span class="unit">g</span></div>';
-  if (b.point === null) html += '<div class="hero__range">Empfohlene Spanne · Unsicherheit etwas höher</div>';
-  else html += '<div class="hero__range">Für diese Nacht erscheint eine Decke im Bereich um ' + b.point + ' g als passende Orientierung.</div>';
+  if (b.point === null) html += '<div class="hero__range">Nicht eindeutig. Zwischen ' + b.range[0] + ' und ' + b.range[1] + ' g kann eine Decke passen.</div>';
+  else html += '<div class="hero__range">Passend wäre eine Decke mit ' + b.point + ' g.</div>';
   const rainHint = rainBlanketHint(rawW);
   if (rainHint) html += '<p class="hero__rain">' + escapeHtml(rainHint) + '</p>';
 
@@ -480,7 +480,7 @@ function renderWhyBlock(horse, r, rawWeather) {
       '<div class="why-item"><span class="ic">🌡️</span><div class="lab">Tatsächliche Tiefsttemperatur</div><div class="val">' + fmtTemp(r.curve.min) + '</div></div>' +
       '<div class="why-item"><span class="ic">🥶</span><div class="lab">Gefühlte Tiefsttemperatur</div><div class="val">' + (rawWeather ? fmtTemp(rawWeather.minApparentNight) : '—') + '</div></div>' +
       '<div class="why-item"><span class="ic">📊</span><div class="lab">Mittelwert der Nacht (tatsächlich)</div><div class="val">' + fmtTemp(r.curve.mean) + '</div></div>' +
-      (rawWeather && typeof rawWeather.modelSpreadDegrees === 'number' ? '<div class="why-item"><span class="ic">🛰️</span><div class="lab">Modellabweichung (ICON/GFS/ECMWF)</div><div class="val">Ø ' + rawWeather.modelSpreadDegrees.toFixed(1).replace('.', ',') + ' °C</div></div>' : '') +
+      (rawWeather && typeof rawWeather.modelSpreadDegrees === 'number' ? '<div class="why-item"><span class="ic">🛰️</span><div class="lab">Abweichung der Leitmodelle</div><div class="val">Ø ' + rawWeather.modelSpreadDegrees.toFixed(1).replace('.', ',') + ' °C</div></div>' : '') +
       '<div class="why-item"><span class="ic">💨</span><div class="lab">Wind (Maximum)</div><div class="val">' + (rawWeather ? Math.round(rawWeather.maxWindNight) + ' km/h' : '—') + '</div></div>' +
       '<div class="why-item"><span class="ic">🏠</span><div class="lab">Haltung</div><div class="val">' + HOUSING_LABEL[horse.housing] + '</div></div>' +
       '<div class="why-item"><span class="ic">🌧️</span><div class="lab">Niederschlag</div><div class="val">' + rainNote + '</div></div>' +
