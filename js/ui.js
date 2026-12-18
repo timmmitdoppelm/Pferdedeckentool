@@ -2,7 +2,7 @@ import { clamp, computeBlanketRecommendation, nextBlanketOffset } from './engine
 import { escapeHtml } from './html.js';
 import { AppStorage, SAVE_FAILED_MESSAGE } from './storage.js';
 import { searchLocation, coordsInRange } from './geo.js';
-import { loadHorseWeather } from './weather.js';
+import { loadHorsesWeather } from './weather.js';
 
 function moonPhase(date) {
   const synodic = 29.530588853;
@@ -575,17 +575,17 @@ async function refreshHorses(horses, manual) {
   setWeatherLoading(true);
   let anyFailed = false;
   try {
-    for (const horse of list) {
-      try {
-        AppStorage.saveWeatherCacheFor(horse.id, await loadHorseWeather(horse));
-      } catch (err) {
-        // Nur ECHTE Abruf-/Berechnungsfehler landen hier — Darstellungsfehler nicht mehr.
-        // Pferdeprofile werden hier nicht angefasst.
-        anyFailed = true;
-        console.error(err);
-        const existing = AppStorage.getWeatherCache()[horse.id];
-        AppStorage.saveWeatherCacheFor(horse.id, { result: existing ? existing.result : null, rawWeather: existing ? existing.rawWeather : null, nights: existing ? existing.nights : null, updatedAt: existing ? existing.updatedAt : null, failed: true, errorMessage: err.message || String(err) });
+    const loaded = await loadHorsesWeather(list);
+    for (const item of loaded) {
+      if (item.ok) {
+        AppStorage.saveWeatherCacheFor(item.id, item.cache);
+        continue;
       }
+      anyFailed = true;
+      console.error(item.error);
+      const existing = AppStorage.getWeatherCache()[item.id];
+      const message = item.error && item.error.message ? item.error.message : String(item.error);
+      AppStorage.saveWeatherCacheFor(item.id, { result: existing ? existing.result : null, rawWeather: existing ? existing.rawWeather : null, nights: existing ? existing.nights : null, updatedAt: existing ? existing.updatedAt : null, failed: true, errorMessage: message });
     }
   } finally {
     refreshInFlight = false;
@@ -619,16 +619,25 @@ function rainBlanketHint(raw) {
   if (!raw) return '';
   const prob = typeof raw.precipProbNight === 'number' && Number.isFinite(raw.precipProbNight) ? raw.precipProbNight : null;
   const wind = typeof raw.maxWindNight === 'number' && Number.isFinite(raw.maxWindNight) ? raw.maxWindNight : 0;
-  let mm = 0;
+  let peak = null;
   if (Array.isArray(raw.chartPoints)) {
     raw.chartPoints.forEach((p) => {
-      if (p && typeof p.precipitation === 'number' && p.precipitation > mm) mm = p.precipitation;
+      if (p && typeof p.precipitation === 'number' && (peak === null || p.precipitation > peak.mm)) peak = { mm: p.precipitation, t: p.t };
     });
   }
+  const mm = peak ? peak.mm : 0;
   const rainy = (prob !== null && prob >= 60) || mm >= 1;
   const windAndRain = wind >= 20 && ((prob !== null && prob >= 40) || mm >= 0.3);
   if (!rainy && !windAndRain) return '';
-  return 'Es kann nass werden. Ob die Decke Wasser abhält, zählt hier oft mehr als die Grammzahl.';
+  let detail = '';
+  if (peak && peak.mm >= 0.1) {
+    const amount = peak.mm.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    const when = Number.isFinite(peak.t) ? ' gegen ' + new Date(peak.t).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : '';
+    detail = ' Bis ' + amount + ' mm/h' + when + '.';
+  } else if (prob !== null) {
+    detail = ' Regenwahrscheinlichkeit bis ' + Math.round(prob) + ' %.';
+  }
+  return 'Es kann nass werden. Ob die Decke Wasser abhält, zählt hier oft mehr als die Grammzahl.' + detail;
 }
 function horseCacheIsFresh(horse) {
   const cache = AppStorage.getWeatherCache()[horse.id];
@@ -825,7 +834,13 @@ function showUpdateBanner() {
   button.type = 'button';
   button.id = 'btnReloadApp';
   button.textContent = 'Neu laden';
-  button.addEventListener('click', () => location.reload());
+  button.addEventListener('click', () => {
+    if (document.querySelector('.modal-backdrop:not(.hidden)')) {
+      text.textContent = 'Speichere oder schließe zuerst das offene Fenster. Danach neu laden.';
+      return;
+    }
+    location.reload();
+  });
   bar.append(text, button);
   document.body.prepend(bar);
 }

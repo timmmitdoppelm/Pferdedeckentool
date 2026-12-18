@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { cacheNameFor } from '../scripts/cache-stamp.mjs';
 
 const failures = [];
 function check(name, cond, detail) {
@@ -25,7 +26,10 @@ check('Maskable-Symbol ist ein PNG mit Rand', maskable && maskable.src === 'icon
 check('Favicon ist die Laterne', readFileSync(new URL('../icon.svg', import.meta.url), 'utf8').includes('#E3A857') && !readFileSync(new URL('../icon.svg', import.meta.url), 'utf8').includes('🐴'), '');
 check('Hinweis auf eine neue Version', ui.includes('Neue Version verfügbar.') && ui.includes('Neu laden'), '');
 check('mobile-web-app-capable steht neben dem Apple-Eintrag', html.includes('name="mobile-web-app-capable"') && html.includes('name="apple-mobile-web-app-capable"'), '');
-check('App-Dateien werden beim Abruf nicht einzeln ersetzt', sw.includes('canUpdateCache: (request) => !isPrecached(request)') && sw.includes('stalllaterne-v6'), '');
+check('App-Dateien werden beim Abruf nicht einzeln ersetzt', sw.includes('canUpdateCache: (request) => !isPrecached(request)'), '');
+check('Installation umgeht den HTTP-Cache', sw.includes("cache: 'reload'") && !sw.includes('addAll('), '');
+const expectedCache = cacheNameFor(sw);
+check('Cache-Name folgt dem Inhalt der App-Dateien', sw.includes("const CACHE = '" + expectedCache + "'"), expectedCache);
 for (const [name, size] of [['icon-180.png', 180], ['icon-192.png', 192], ['icon-512.png', 512], ['icon-maskable-512.png', 512]]) {
   const buf = readFileSync(new URL('../' + name, import.meta.url));
   const width = buf.readUInt32BE(16);

@@ -1,6 +1,6 @@
 importScripts('./js/sw-cache.js');
 
-const CACHE = 'stalllaterne-v6';
+const CACHE = 'stalllaterne-26e03e9fba';
 const ASSETS = [
   './',
   './index.html',
@@ -28,7 +28,16 @@ function isPrecached(request) {
 }
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    for (const asset of ASSETS) {
+      const url = new URL(asset, self.location).href;
+      const response = await fetch(new Request(url, { cache: 'reload' }));
+      if (!response.ok) throw new Error('Precache fehlgeschlagen: ' + asset);
+      await cache.put(url, response);
+    }
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (event) => {

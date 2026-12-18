@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { fetchWithTimeout, parseMeteoTime, WeatherAPI, WeatherNormalizer } from '../js/weather.js';
+import { fetchWithTimeout, loadHorsesWeather, locationGroupKey, parseMeteoTime, WeatherAPI, WeatherNormalizer } from '../js/weather.js';
 
 const failures = [];
 function check(name, cond, detail) {
@@ -60,6 +60,28 @@ try {
 }
 globalThis.fetch = originalFetch;
 check('Ein HTTP-Fehler probiert den reduzierten Feldsatz', httpCalls > 1 && httpMessage.includes('Open-Meteo'), httpCalls + ' Abrufe, ' + httpMessage);
+
+check('Nachbarstall teilt sich den Ort, ein entfernter Stall nicht', locationGroupKey(49.142, 9.211) === locationGroupKey(49.144, 9.214) && locationGroupKey(49.142, 9.211) !== locationGroupKey(49.16, 9.211), locationGroupKey(49.144, 9.214));
+let sharedCalls = 0;
+globalThis.fetch = async () => {
+  sharedCalls += 1;
+  return { ok: true, json: async () => fixture };
+};
+const barn = { latitude: 49.1427, longitude: 9.2109 };
+const herd = [1, 2, 3, 4].map((n) => ({
+  id: 'h' + n,
+  housing: 'paddock',
+  clipping: n === 1 ? 'full' : 'none',
+  coat: 'normal',
+  ageGroup: 'adult',
+  bodyCondition: 'normal',
+  sensitivity: 'normal',
+  location: barn,
+}));
+herd.push({ ...herd[0], id: 'hfar', clipping: 'none', location: { latitude: 52.52, longitude: 13.405 } });
+const shared = await loadHorsesWeather(herd);
+globalThis.fetch = originalFetch;
+check('Fünf Pferde an zwei Orten brauchen vier Abrufe', sharedCalls === 4 && shared.filter((item) => item.ok).length === 5, sharedCalls + ' Abrufe');
 
 if (failures.length) {
   console.error(failures.length + ' Wetter-Tests fehlgeschlagen');
