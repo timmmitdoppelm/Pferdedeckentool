@@ -201,6 +201,15 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--frost);outline-o
 .btn.danger{color:var(--ember-strong);border-color:rgba(226,84,58,.4);}
 .btn:disabled{opacity:.65;cursor:progress;}
 .weather-loading{text-align:center;margin:0 0 12px;}
+.hero__rain{margin:10px 0 0;color:var(--frost);font-size:.86rem;}
+.update-banner{
+  position:sticky;top:0;z-index:40;display:flex;gap:12px;align-items:center;justify-content:space-between;
+  padding:10px 14px;background:var(--dusk-3);border-bottom:1px solid var(--line);font-size:.86rem;
+}
+.update-banner button{
+  width:auto;border-radius:var(--radius-pill);padding:8px 14px;font-weight:600;
+  border:1px solid var(--line);background:var(--dusk-2);color:var(--ink);cursor:pointer;
+}
 .btn-row{display:flex;gap:10px;margin-top:18px;}
 .btn-row .btn{width:auto;flex:1;}
 
