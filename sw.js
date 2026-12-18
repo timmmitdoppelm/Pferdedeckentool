@@ -1,4 +1,6 @@
-const CACHE = 'stalllaterne-v4';
+importScripts('./js/sw-cache.js');
+
+const CACHE = 'stalllaterne-v5';
 const ASSETS = [
   './',
   './index.html',
@@ -9,10 +11,14 @@ const ASSETS = [
   './js/geo.js',
   './js/weather.js',
   './js/html.js',
+  './js/sw-cache.js',
   './fonts/inter-latin.woff2',
   './fonts/fraunces-latin.woff2',
   './manifest.webmanifest',
   './icon.svg',
+  './icon-180.png',
+  './icon-192.png',
+  './icon-512.png',
 ];
 
 self.addEventListener('install', (event) => {
@@ -30,21 +36,16 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || event.request.method !== 'GET') return;
+  const { respondFromCacheOrNetwork, NETWORK_RACE_MS } = self.StallCache;
   event.respondWith((async () => {
-    try {
-      const fresh = await fetch(event.request);
-      if (fresh && fresh.ok) {
-        const cache = await caches.open(CACHE);
-        cache.put(event.request, fresh.clone());
-      }
-      return fresh;
-    } catch (err) {
-      const cached = await caches.match(event.request);
-      if (cached) return cached;
-      if (event.request.mode === 'navigate') {
-        return (await caches.match('./index.html')) || (await caches.match('./'));
-      }
-      throw err;
-    }
+    const cache = await caches.open(CACHE);
+    return respondFromCacheOrNetwork({
+      request: event.request,
+      cache,
+      fetchImpl: (request) => fetch(request),
+      timeoutMs: NETWORK_RACE_MS,
+      isNavigate: event.request.mode === 'navigate',
+      waitUntil: (work) => event.waitUntil(work),
+    });
   })());
 });

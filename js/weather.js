@@ -34,16 +34,20 @@ export async function fetchWithTimeout(url, ms = FETCH_TIMEOUT_MS) {
   }
 }
 
-async function fetchWithRetry(url, attempts = 2, delayMs = 700) {
+function isTimeout(err) {
+  return !!(err && err.message === 'Zeitüberschreitung');
+}
+
+async function fetchWithRetry(url, attempts = 2, delayMs = 700, timeoutMs = FETCH_TIMEOUT_MS) {
   let lastErr;
   for (let i = 0; i < attempts; i++) {
     try {
-      const res = await fetchWithTimeout(url);
+      const res = await fetchWithTimeout(url, timeoutMs);
       if (res.ok || res.status === 400 || i === attempts - 1) return res;
       lastErr = new Error('HTTP ' + res.status);
     } catch (e) {
       lastErr = e;
-      if (e && e.message === 'Zeitüberschreitung') break;
+      if (isTimeout(e)) break;
     }
     await new Promise((r) => setTimeout(r, delayMs));
   }
@@ -51,10 +55,10 @@ async function fetchWithRetry(url, attempts = 2, delayMs = 700) {
 }
 
 export const WeatherAPI = {
-  async getForecast(lat, lon) {
+  async getForecast(lat, lon, timeoutMs = FETCH_TIMEOUT_MS) {
     async function attempt(fields, models) {
       const params = forecastSearchParams(lat, lon, fields, models);
-      const res = await fetchWithRetry('https://api.open-meteo.com/v1/forecast?' + params.toString());
+      const res = await fetchWithRetry('https://api.open-meteo.com/v1/forecast?' + params.toString(), 2, 700, timeoutMs);
       if (!res.ok) {
         let reason = 'HTTP ' + res.status;
         try { const body = await res.json(); if (body && body.reason) reason = body.reason; } catch (e) { /* Antwort war kein JSON */ }
@@ -65,10 +69,12 @@ export const WeatherAPI = {
     try {
       return await attempt(FULL_FIELDS, 'icon_seamless');
     } catch (errFull) {
+      if (isTimeout(errFull)) throw errFull;
       console.warn('Vollständige Wetterabfrage fehlgeschlagen, versuche reduzierten Feldsatz:', errFull.message);
       try {
         return await attempt(MINIMAL_FIELDS, 'icon_seamless');
       } catch (errMinimal) {
+        if (isTimeout(errMinimal)) throw errMinimal;
         console.warn('Auch mit ICON fehlgeschlagen, letzter Versuch ohne Modellvorgabe (best_match):', errMinimal.message);
         return await attempt(MINIMAL_FIELDS, null);
       }

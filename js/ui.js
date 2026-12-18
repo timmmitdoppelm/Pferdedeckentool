@@ -31,14 +31,14 @@ const App = {
 
 function uid() { return 'h_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
 
-function showToast(message) {
+function showToast(message, tone) {
   const host = document.getElementById('toastHost');
   const el = document.createElement('div');
-  el.className = 'toast';
+  el.className = tone === 'quiet' ? 'toast toast--quiet' : 'toast';
   el.textContent = message;
   host.innerHTML = '';
   host.appendChild(el);
-  setTimeout(() => { if (el.parentNode) el.remove(); }, 4000);
+  setTimeout(() => { if (el.parentNode) el.remove(); }, tone === 'quiet' ? 2200 : 4000);
 }
 
 function fmtTime(ts) {
@@ -542,6 +542,26 @@ function drawChart(horseId, cache) {
    TEIL 10 — WETTER LADEN & ENGINE AUFRUFEN
    ========================================================================= */
 let refreshInFlight = false;
+function setWeatherLoading(on) {
+  document.querySelectorAll('#btnRefreshWeather').forEach((btn) => {
+    btn.disabled = on;
+    btn.setAttribute('aria-busy', on ? 'true' : 'false');
+    btn.textContent = on ? 'Wetter wird geladen …' : '🔄 Wetter aktualisieren';
+  });
+  const host = document.getElementById('wetterContent');
+  if (!host) return;
+  let note = document.getElementById('weatherLoading');
+  if (on && !note) {
+    note = document.createElement('p');
+    note.id = 'weatherLoading';
+    note.className = 'subtle weather-loading';
+    note.setAttribute('role', 'status');
+    note.textContent = 'Wetterdaten werden geladen. Bei schwachem Empfang bricht der Abruf nach etwa 12 Sekunden ab.';
+    host.prepend(note);
+  } else if (!on && note) {
+    note.remove();
+  }
+}
 async function refreshHorses(horses, manual) {
   const list = (horses || []).filter((h) => h && h.location);
   if (!list.length) return;
@@ -550,6 +570,7 @@ async function refreshHorses(horses, manual) {
     return;
   }
   refreshInFlight = true;
+  setWeatherLoading(true);
   let anyFailed = false;
   try {
     for (const horse of list) {
@@ -566,6 +587,7 @@ async function refreshHorses(horses, manual) {
     }
   } finally {
     refreshInFlight = false;
+    setWeatherLoading(false);
   }
   safeRender();
   if (manual) showToast(anyFailed ? '⚠️ Wetterdaten konnten nicht vollständig geladen werden.' : 'Wetter aktualisiert.');
@@ -619,7 +641,7 @@ function adjustBlanketOffset(horseId, mode) {
   const current = Number.isFinite(Number(horse.blanketOffset)) ? Number(horse.blanketOffset) : 0;
   const next = nextBlanketOffset(current, mode);
   if (mode === 'fit') {
-    showToast(current === 0 ? 'Keine persönliche Anpassung.' : 'Die aktuelle Anpassung bleibt.');
+    showToast('Passt so.', 'quiet');
     return;
   }
   horse.blanketOffset = next;
@@ -678,13 +700,30 @@ document.getElementById('btnCloseSettings').addEventListener('click', () => {
   closeDialog(document.getElementById('settingsModalBackdrop'));
   scheduleAutoRefresh();
 });
-document.getElementById('btnExportHorses').addEventListener('click', () => {
-  const blob = new Blob([JSON.stringify(AppStorage.exportBundle(), null, 2)], { type: 'application/json' });
+function isIos() {
+  const ua = navigator.userAgent || '';
+  return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+document.getElementById('btnExportHorses').addEventListener('click', async () => {
+  const json = JSON.stringify(AppStorage.exportBundle(), null, 2);
+  const blob = new Blob([json], { type: 'application/json' });
+  const file = new File([blob], 'stalllaterne-pferde.json', { type: 'application/json' });
+  if (isIos() && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: 'Stalllaterne' });
+      showToast('Profile geteilt. Bewahre die Datei außerhalb des Browsers auf.');
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+  }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = 'stalllaterne-pferde.json';
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(a.href);
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   showToast('Profile exportiert. Bewahre die Datei außerhalb des Browsers auf.');
 });
 document.getElementById('importHorses').addEventListener('change', async (e) => {
