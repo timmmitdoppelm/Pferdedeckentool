@@ -199,6 +199,8 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--frost);outline-o
 .btn.primary{background:var(--straw);border-color:var(--straw);color:#241a0c;}
 .btn.ghost{background:transparent;}
 .btn.danger{color:var(--ember-strong);border-color:rgba(226,84,58,.4);}
+.btn:disabled{opacity:.65;cursor:progress;}
+.weather-loading{text-align:center;margin:0 0 12px;}
 .btn-row{display:flex;gap:10px;margin-top:18px;}
 .btn-row .btn{width:auto;flex:1;}
 
@@ -233,6 +235,10 @@ table.blanket-table td:first-child{color:var(--straw);font-weight:600;width:70px
   background:var(--dusk-3);border:1px solid var(--line);border-radius:12px;
   padding:12px 14px;font-size:.86rem;z-index:50;box-shadow:0 8px 24px rgba(0,0,0,.4);
   animation:fade .18s ease-out;
+}
+.toast--quiet{
+  background:transparent;border-color:transparent;box-shadow:none;
+  color:var(--ink-faint);text-align:center;padding:4px 10px;
 }
 
 .modal-backdrop{

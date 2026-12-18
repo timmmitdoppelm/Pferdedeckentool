@@ -12,11 +12,14 @@ const types = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.webmanifest': 'application/manifest+json',
   '.svg': 'image/svg+xml',
+  '.png': 'image/png',
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
 };
 
+let stall = false;
 const server = createServer((req, res) => {
+  if (stall) return;
   const path = decodeURIComponent((req.url || '/').split('?')[0]);
   const rel = path === '/' ? '/index.html' : path;
   if (rel.includes('..')) { res.writeHead(400); res.end(); return; }
@@ -267,6 +270,11 @@ try {
       check(label + ': altes Profil ohne Seitenfehler', errors.length === 0, errors.join(' | '));
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       check(label + ': altes Profil ohne horizontales Überlaufen', overflow <= 1, String(overflow));
+      await page.locator('[data-offset="fit"]').click();
+      await page.waitForTimeout(80);
+      const toastClass = await page.locator('.toast').getAttribute('class');
+      const afterFit = await page.evaluate(() => localStorage.getItem('pd_horses'));
+      check(label + ': Passend bleibt dezent und schreibt das Profil nicht', toastClass === 'toast toast--quiet' && afterFit === legacyJson, toastClass + ' ' + afterFit);
       await page.screenshot({ path: `/tmp/stall-legacy-${label}.png`, fullPage: true });
       await page.close();
     }
@@ -282,6 +290,87 @@ try {
     await page.waitForTimeout(100);
     const raw = await page.evaluate(() => localStorage.getItem('pd_horses'));
     check('Beschädigter Speicher wird beim Öffnen nicht überschrieben', raw === '{kaputt', raw);
+    await page.close();
+  }
+
+  const lunaJson = JSON.stringify([luna]);
+  for (const [label, viewport] of [['desktop', desktop], ['handy', mobile]]) {
+    const page = await browser.newPage({ viewport });
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.evaluate((horses) => {
+      localStorage.setItem('pd_horses', horses);
+      localStorage.setItem('pd_selectedHorseId', JSON.stringify('h_luna'));
+      localStorage.setItem('pd_settings', JSON.stringify({ autoRefresh: false, intervalMinutes: 30 }));
+    }, lunaJson);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.route('**/api.open-meteo.com/**', () => new Promise(() => {}));
+    const before = await page.evaluate(() => localStorage.getItem('pd_horses'));
+    await page.locator('#btnRefreshWeather').click();
+    await page.waitForSelector('#weatherLoading', { timeout: 1000 });
+    const loading = await page.locator('#weatherLoading').innerText();
+    const during = await page.evaluate(() => localStorage.getItem('pd_horses'));
+    check(label + ': Ladehinweis erscheint sofort', loading.includes('12 Sekunden'), loading);
+    check(label + ': Laden lässt das Profil bytegleich', during === before, during);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    check(label + ': Ladehinweis ohne horizontales Überlaufen', overflow <= 1, String(overflow));
+    await page.screenshot({ path: `/tmp/stall-loading-${label}.png` });
+    await page.close();
+  }
+
+  {
+    const page = await browser.newPage({ viewport: desktop });
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.evaluate((horses) => {
+      localStorage.setItem('pd_horses', horses);
+      localStorage.setItem('pd_selectedHorseId', JSON.stringify('h_luna'));
+      localStorage.setItem('pd_settings', JSON.stringify({ autoRefresh: false, intervalMinutes: 30 }));
+    }, lunaJson);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const before = await page.evaluate(() => localStorage.getItem('pd_horses'));
+    await page.locator('#btnSettings').click();
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.locator('#btnExportHorses').click(),
+    ]);
+    check('Export lädt stalllaterne-pferde.json', download.suggestedFilename() === 'stalllaterne-pferde.json', download.suggestedFilename());
+    const after = await page.evaluate(() => localStorage.getItem('pd_horses'));
+    check('Export lässt das Profil bytegleich', after === before, after);
+    await page.close();
+  }
+
+  {
+    const page = await browser.newPage({ viewport: desktop });
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.evaluate((horses) => {
+      localStorage.setItem('pd_horses', horses);
+      localStorage.setItem('pd_selectedHorseId', JSON.stringify('h_luna'));
+      localStorage.setItem('pd_settings', JSON.stringify({ autoRefresh: false, intervalMinutes: 30 }));
+    }, lunaJson);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    try {
+      await page.waitForFunction(() => navigator.serviceWorker && navigator.serviceWorker.controller, null, { timeout: 8000 });
+    } catch (err) {
+      check('Service Worker übernimmt die Seite', false, String(err));
+    }
+    const controlled = await page.evaluate(() => !!(navigator.serviceWorker && navigator.serviceWorker.controller));
+    if (controlled) check('Service Worker übernimmt die Seite', true, '');
+    const before = await page.evaluate(() => localStorage.getItem('pd_horses'));
+    stall = true;
+    const started = Date.now();
+    let loaded = false;
+    let elapsed = 0;
+    try {
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 8000 });
+      elapsed = Date.now() - started;
+      loaded = (await page.locator('body').innerText()).includes('Stalllaterne');
+    } catch (err) {
+      elapsed = Date.now() - started;
+      check('Lie-Fi zeigt die gespeicherte Seite', false, elapsed + ' ms ' + err);
+    }
+    stall = false;
+    if (loaded) check('Lie-Fi zeigt die gespeicherte Seite', elapsed < 3000, elapsed + ' ms');
+    const after = await page.evaluate(() => localStorage.getItem('pd_horses')).catch(() => null);
+    check('Lie-Fi lässt das Profil bytegleich', after === before, after);
     await page.close();
   }
 } finally {

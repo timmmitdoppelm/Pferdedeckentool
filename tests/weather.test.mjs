@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { fetchWithTimeout, parseMeteoTime, WeatherNormalizer } from '../js/weather.js';
+import { fetchWithTimeout, parseMeteoTime, WeatherAPI, WeatherNormalizer } from '../js/weather.js';
 
 const failures = [];
 function check(name, cond, detail) {
@@ -32,6 +32,34 @@ try {
 }
 globalThis.fetch = originalFetch;
 check('Hängender Abruf endet mit Zeitüberschreitung', timeoutMessage === 'Zeitüberschreitung' && Date.now() - started < 1000, timeoutMessage + ' nach ' + (Date.now() - started) + ' ms');
+
+let hungCalls = 0;
+globalThis.fetch = () => {
+  hungCalls += 1;
+  return new Promise(() => {});
+};
+const hungStart = Date.now();
+let forecastTimeout = '';
+try {
+  await WeatherAPI.getForecast(49.14, 9.21, 40);
+} catch (e) {
+  forecastTimeout = e.message;
+}
+check('Zeitüberschreitung bricht weitere Feldsätze ab', forecastTimeout === 'Zeitüberschreitung' && hungCalls === 1 && Date.now() - hungStart < 500, hungCalls + ' Abrufe, ' + forecastTimeout);
+
+let httpCalls = 0;
+globalThis.fetch = async () => {
+  httpCalls += 1;
+  return { ok: false, status: 500, json: async () => ({ reason: 'Feld unbekannt' }) };
+};
+let httpMessage = '';
+try {
+  await WeatherAPI.getForecast(49.14, 9.21, 40);
+} catch (e) {
+  httpMessage = e.message;
+}
+globalThis.fetch = originalFetch;
+check('Ein HTTP-Fehler probiert den reduzierten Feldsatz', httpCalls > 1 && httpMessage.includes('Open-Meteo'), httpCalls + ' Abrufe, ' + httpMessage);
 
 if (failures.length) {
   console.error(failures.length + ' Wetter-Tests fehlgeschlagen');
