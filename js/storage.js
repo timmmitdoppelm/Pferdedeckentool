@@ -2,7 +2,9 @@
 // Ein fehlgeschlagenes Lesen darf sie nicht mit einer leeren Liste überschreiben.
 
 let horseStorageUnreadable = false;
-let horseIdsAtRead = null;
+// Signaturen vom letzten erfolgreichen Lesen. Damit unterscheidet das Speichern
+// eigene Änderungen von Löschungen und Änderungen eines anderen Tabs.
+let horsesAtRead = null;
 
 export const SAVE_FAILED_MESSAGE = 'Speichern fehlgeschlagen. Im privaten Fenster oder bei vollem Speicher bleiben die bisherigen Profile unverändert.';
 
@@ -74,6 +76,39 @@ function backupHorsesRaw(raw) {
   } catch (e) { /* Backup ist nur ein Schutz, kein zweiter Speicherort. */ }
 }
 
+function horseSignature(horse) {
+  const clean = sanitizeImportedHorse(horse);
+  return clean ? JSON.stringify(clean) : '';
+}
+
+function mergeHorseLists(incoming, freshHorses, snapshot) {
+  const freshById = new Map(freshHorses.map((horse) => [horse.id, horse]));
+  const keep = new Map();
+  for (const horse of freshHorses) {
+    if (!snapshot.has(horse.id)) keep.set(horse.id, horse);
+  }
+  for (const horse of incoming) {
+    const snap = snapshot.get(horse.id);
+    if (!snap) {
+      keep.set(horse.id, horse);
+      continue;
+    }
+    if (horseSignature(horse) === snap) {
+      if (freshById.has(horse.id)) keep.set(horse.id, freshById.get(horse.id));
+      continue;
+    }
+    keep.set(horse.id, horse);
+  }
+  const merged = [];
+  const placed = new Set();
+  for (const horse of [...freshHorses, ...incoming]) {
+    if (!keep.has(horse.id) || placed.has(horse.id)) continue;
+    merged.push(keep.get(horse.id));
+    placed.add(horse.id);
+  }
+  return merged;
+}
+
 function horseListFromRaw(raw) {
   if (!raw) return { horses: [], deviant: false, unreadable: false };
   let parsed;
@@ -119,28 +154,29 @@ export const AppStorage = {
     const parsed = horseListFromRaw(raw);
     if (parsed.unreadable) horseStorageUnreadable = true;
     if (parsed.deviant) backupHorsesRaw(raw);
-    horseIdsAtRead = new Set(parsed.horses.map((h) => h.id));
+    horsesAtRead = new Map(parsed.horses.map((horse) => [horse.id, horseSignature(horse)]));
     return parsed.horses;
   },
   saveHorses(horses) {
     const incoming = Array.isArray(horses) ? horses.filter((h) => h && h.id) : [];
     if (horseStorageUnreadable && incoming.length === 0) return false;
     let merged = incoming;
-    if (horseIdsAtRead) {
+    if (horsesAtRead) {
       let raw = null;
       try { raw = localStorage.getItem(this.KEYS.horses); } catch (e) { raw = null; }
       const fresh = horseListFromRaw(raw);
-      const byId = new Map();
-      for (const horse of fresh.horses) {
-        if (!horseIdsAtRead.has(horse.id)) byId.set(horse.id, horse);
+      if (fresh.unreadable) {
+        if (!incoming.length) return false;
+        merged = incoming;
+      } else {
+        if (fresh.deviant) backupHorsesRaw(raw);
+        merged = mergeHorseLists(incoming, fresh.horses, horsesAtRead);
       }
-      for (const horse of incoming) byId.set(horse.id, horse);
-      merged = [...byId.values()];
     }
     if (merged.length) horseStorageUnreadable = false;
     const ok = this.write(this.KEYS.horses, merged);
     if (ok) {
-      horseIdsAtRead = new Set(merged.map((h) => h.id));
+      horsesAtRead = new Map(merged.map((horse) => [horse.id, horseSignature(horse)]));
       requestPersistentStorage();
     }
     return ok;
@@ -205,6 +241,7 @@ export const AppStorage = {
     }
     const merged = [...byId.values()];
     if (!this.saveHorses(merged)) return { ok: false, message: SAVE_FAILED_MESSAGE };
+    const stored = this.getHorses();
     if (typeof data.selectedHorseId === 'string' && HORSE_ID.test(data.selectedHorseId) && merged.some((h) => h.id === data.selectedHorseId)) {
       this.setSelectedId(data.selectedHorseId);
     }
@@ -216,6 +253,6 @@ export const AppStorage = {
         intervalMinutes: Number.isFinite(interval) ? Math.max(10, Math.min(180, interval)) : current.intervalMinutes,
       });
     }
-    return { ok: true, imported: accepted.length, skipped, total: merged.length };
+    return { ok: true, imported: accepted.length, skipped, total: stored.length };
   },
 };

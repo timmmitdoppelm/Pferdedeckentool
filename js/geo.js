@@ -20,6 +20,35 @@ async function fetchJsonWithTimeout(url, ms = 6000, signal) {
 }
 
 let searchAbort = null;
+const NOMINATIM_GAP_MS = 1000;
+let nominatimNotBefore = 0;
+
+function aborted() {
+  const err = new Error('Zeitüberschreitung');
+  err.name = 'AbortError';
+  return err;
+}
+
+function waitForNominatim(signal) {
+  const startAt = Math.max(Date.now(), nominatimNotBefore);
+  nominatimNotBefore = startAt + NOMINATIM_GAP_MS;
+  const wait = Math.max(0, startAt - Date.now());
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      if (signal && signal.aborted) reject(aborted());
+      else resolve();
+    }, wait);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(aborted());
+    };
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
 
 const GEOCODERS = [
   {
@@ -40,6 +69,7 @@ const GEOCODERS = [
     name: 'Nominatim',
     explicit: true,
     async run(q, signal) {
+      await waitForNominatim(signal);
       const d = await fetchJsonWithTimeout('https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&accept-language=de&q=' + encodeURIComponent(q), 6000, signal);
       return d.map((x) => ({
         displayName: x.display_name,
@@ -83,11 +113,14 @@ export async function searchLocation(query, options = {}) {
   const errors = [];
   for (const g of GEOCODERS) {
     if (g.explicit && !options.explicit) continue;
+    if (signal.aborted) return [];
     try {
       const results = (await g.run(q, signal)).filter((r) => coordsInRange(r.latitude, r.longitude));
+      if (signal.aborted) return [];
       if (results.length) return results;
       errors.push(g.name + ': keine Treffer');
     } catch (e) {
+      if (signal.aborted || (e && e.name === 'AbortError')) return [];
       errors.push(g.name + ': ' + (e.name === 'AbortError' ? 'Zeitüberschreitung' : e.message));
     }
   }

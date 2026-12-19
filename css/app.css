@@ -266,7 +266,7 @@ table.blanket-table td:first-child{color:var(--straw);font-weight:600;width:70px
 .modal{
   background:var(--dusk-1);border:1px solid var(--line);border-radius:18px 18px 0 0;
   padding:20px 18px calc(24px + env(safe-area-inset-bottom,0px));width:100%;max-width:640px;
-  max-height:85dvh;overflow-y:auto;
+  max-height:85vh;max-height:85dvh;overflow-y:auto;
 }
 .modal__handle{width:40px;height:4px;background:var(--line);border-radius:2px;margin:0 auto 14px;}
 

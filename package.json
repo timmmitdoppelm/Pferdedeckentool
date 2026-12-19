@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "stamp": "node scripts/cache-stamp.mjs",
-    "test": "node tests/engine.test.mjs && node tests/weather.test.mjs && node tests/storage.test.mjs && node tests/static.test.mjs && node tests/network.test.mjs && node tests/ui.mjs"
+    "test": "node tests/engine.test.mjs && node tests/weather.test.mjs && node tests/storage.test.mjs && node tests/geo.test.mjs && node tests/static.test.mjs && node tests/network.test.mjs && node tests/ui.mjs && playwright test"
   },
   "devDependencies": {
     "playwright": "1.49.1"

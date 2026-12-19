@@ -94,6 +94,32 @@ AppStorage.saveHorses([{ ...luna, name: 'Luna neu' }]);
 const mergedNames = AppStorage.getHorses().map((h) => h.name).sort().join(',');
 check('Ein anderer Tab behält ein neu angelegtes Pferd', mergedNames === 'Luna neu,Nino', mergedNames);
 
+const nino = { ...luna, id: 'h_nino', name: 'Nino' };
+AppStorage.saveHorses([luna, nino]);
+AppStorage.getHorses();
+mem.pd_horses = JSON.stringify([luna]);
+AppStorage.saveHorses([luna, nino]);
+check('Unverändertes Pferd bleibt gelöscht, wenn ein anderer Tab es entfernt hat', AppStorage.getHorses().map((h) => h.name).join(',') === 'Luna', AppStorage.getHorses().map((h) => h.name).join(','));
+
+AppStorage.saveHorses([luna]);
+AppStorage.getHorses();
+mem.pd_horses = JSON.stringify([{ ...luna, name: 'Luna vom anderen Tab', notes: 'frisch' }]);
+AppStorage.saveHorses([luna]);
+const keptEdit = AppStorage.getHorses()[0];
+check('Unverändertes Pferd behält die Änderung des anderen Tabs', keptEdit && keptEdit.name === 'Luna vom anderen Tab' && keptEdit.notes === 'frisch', JSON.stringify(keptEdit && { name: keptEdit.name, notes: keptEdit.notes }));
+
+AppStorage.saveHorses([luna, nino]);
+AppStorage.getHorses();
+mem.pd_horses = JSON.stringify([{ ...luna, notes: 'von nebenan' }]);
+AppStorage.saveHorses([{ ...luna, name: 'Luna hier' }, nino]);
+const afterLocalEdit = AppStorage.getHorses().map((h) => h.name).join(',');
+check('Eigene Änderung bleibt, die fremde Löschung auch', afterLocalEdit === 'Luna hier', afterLocalEdit);
+
+AppStorage.saveHorses([luna, nino]);
+AppStorage.getHorses();
+AppStorage.saveHorses([luna]);
+check('Dieser Tab kann ein Pferd weiter selbst löschen', AppStorage.getHorses().map((h) => h.name).join(',') === 'Luna', AppStorage.getHorses().map((h) => h.name).join(','));
+
 mem.pd_weatherCache = 'null';
 check('Wettercache „null“ fällt auf ein leeres Objekt zurück', Object.keys(AppStorage.getWeatherCache()).length === 0);
 mem.pd_settings = JSON.stringify({ autoRefresh: true, intervalMinutes: 5 });

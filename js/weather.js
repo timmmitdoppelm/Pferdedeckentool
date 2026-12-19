@@ -97,6 +97,10 @@ export const WeatherAPI = {
           await new Promise((r) => setTimeout(r, err.retryAfterMs || 1500));
           return once(fields, models);
         }
+        if (!err.status) {
+          await new Promise((r) => setTimeout(r, 700));
+          return once(fields, models);
+        }
         throw err;
       }
     }

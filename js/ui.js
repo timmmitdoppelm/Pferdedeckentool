@@ -307,8 +307,9 @@ document.getElementById('horseForm').addEventListener('submit', (e) => {
     showToast(SAVE_FAILED_MESSAGE);
     return;
   }
+  App.horses = AppStorage.getHorses();
   const locationChanged = !samePlace(previous && previous.location, horseData.location);
-  if (locationChanged) AppStorage.deleteHorseData(horseData.id);
+  if (locationChanged) invalidateHorseWeather(horseData.id);
   else {
     try { recomputeCachedNights(horseData); } catch (err) { console.error(err); }
   }
@@ -332,6 +333,7 @@ document.getElementById('btnDeleteHorse').addEventListener('click', () => {
     showToast(SAVE_FAILED_MESSAGE);
     return;
   }
+  App.horses = AppStorage.getHorses();
   AppStorage.deleteHorseData(removedId);
   if (App.selectedHorseId === App.editingHorseId) {
     App.selectedHorseId = App.horses[0] ? App.horses[0].id : null;
@@ -605,6 +607,16 @@ function drawChart(horseId, cache) {
    TEIL 10 — WETTER LADEN & ENGINE AUFRUFEN
    ========================================================================= */
 let refreshInFlight = false;
+let refreshQueued = new Map();
+let refreshQueuedManual = false;
+let weatherToken = 0;
+const horseWeatherToken = new Map();
+
+function invalidateHorseWeather(id) {
+  weatherToken += 1;
+  horseWeatherToken.set(id, weatherToken);
+  AppStorage.deleteHorseData(id);
+}
 function setWeatherLoading(on) {
   document.querySelectorAll('#btnRefreshWeather').forEach((btn) => {
     btn.disabled = on;
@@ -629,15 +641,19 @@ async function refreshHorses(horses, manual) {
   const list = (horses || []).filter((h) => h && h.location);
   if (!list.length) return;
   if (refreshInFlight) {
-    if (manual) showToast('Ein Wetterabruf läuft bereits. Bei schwachem Empfang bricht er nach etwa 12 Sekunden ab.');
+    for (const horse of list) refreshQueued.set(horse.id, horse);
+    if (manual) refreshQueuedManual = true;
+    if (manual) showToast('Ein Wetterabruf läuft noch. Die übrigen Pferde folgen direkt danach.');
     return;
   }
   refreshInFlight = true;
+  const tokens = new Map(list.map((horse) => [horse.id, horseWeatherToken.get(horse.id) || 0]));
   setWeatherLoading(true);
   let anyFailed = false;
   try {
     const loaded = await loadHorsesWeather(list);
     for (const item of loaded) {
+      if ((horseWeatherToken.get(item.id) || 0) !== tokens.get(item.id)) continue;
       if (item.ok) {
         AppStorage.saveWeatherCacheFor(item.id, item.cache);
         continue;
@@ -654,6 +670,13 @@ async function refreshHorses(horses, manual) {
   }
   safeRender();
   if (manual) showToast(anyFailed ? '⚠️ Wetterdaten konnten nicht vollständig geladen werden.' : 'Wetter aktualisiert.');
+  if (refreshQueued.size) {
+    const next = [...refreshQueued.values()];
+    const nextManual = refreshQueuedManual;
+    refreshQueued = new Map();
+    refreshQueuedManual = false;
+    await refreshHorses(next, nextManual);
+  }
 }
 
 async function refreshWeatherForSelected(manual) {
@@ -740,7 +763,9 @@ function adjustBlanketOffset(horseId, mode) {
     showToast(SAVE_FAILED_MESSAGE);
     return;
   }
-  try { recomputeCachedNights(horse); }
+  App.horses = AppStorage.getHorses();
+  const savedHorse = App.horses.find((h) => h.id === horseId) || horse;
+  try { recomputeCachedNights(savedHorse); }
   catch (err) {
     console.error(err);
     showToast('Die Anpassung ist gespeichert. Die Empfehlung konnte gerade nicht neu gerechnet werden.');
@@ -770,11 +795,27 @@ function openDialog(backdrop) {
   const dialog = backdrop.querySelector('[role="dialog"]');
   if (dialog) dialog.focus();
 }
+function dialogIsOpen() {
+  return !!document.querySelector('.modal-backdrop:not(.hidden)');
+}
+let profileReloadPending = false;
+function reloadProfilesFromStorage() {
+  if (dialogIsOpen()) {
+    profileReloadPending = true;
+    return;
+  }
+  profileReloadPending = false;
+  App.horses = AppStorage.getHorses();
+  App.selectedHorseId = AppStorage.getSelectedId();
+  App.settings = AppStorage.getSettings();
+  safeRender();
+}
 function closeDialog(backdrop) {
   backdrop.classList.add('hidden');
   backdrop.setAttribute('aria-hidden', 'true');
   if (modalReturnFocus && typeof modalReturnFocus.focus === 'function') modalReturnFocus.focus();
   modalReturnFocus = null;
+  if (profileReloadPending) reloadProfilesFromStorage();
 }
 document.getElementById('btnSettings').addEventListener('click', () => {
   document.getElementById('setAutoRefresh').checked = App.settings.autoRefresh;
@@ -881,13 +922,11 @@ function init() {
   });
   window.addEventListener('storage', (event) => {
     if (event.key && !String(event.key).startsWith('pd_')) return;
-    App.horses = AppStorage.getHorses();
-    App.selectedHorseId = AppStorage.getSelectedId();
-    App.settings = AppStorage.getSettings();
-    safeRender();
+    reloadProfilesFromStorage();
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
+    reloadProfilesFromStorage();
     maybeAutoRefresh();
     if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
       navigator.serviceWorker.getRegistration().then((reg) => { if (reg) reg.update(); }).catch(() => {});

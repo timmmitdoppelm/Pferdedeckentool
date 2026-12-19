@@ -8,6 +8,9 @@ function check(name, cond, detail) {
 }
 
 const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+const headers = readFileSync(new URL('../_headers', import.meta.url), 'utf8');
+const css = readFileSync(new URL('../css/app.css', import.meta.url), 'utf8');
+const workflow = readFileSync(new URL('../.github/workflows/test.yml', import.meta.url), 'utf8');
 const strategy = readFileSync(new URL('../js/sw-cache.js', import.meta.url), 'utf8');
 const manifest = JSON.parse(readFileSync(new URL('../manifest.webmanifest', import.meta.url), 'utf8'));
 const ui = readFileSync(new URL('../js/ui.js', import.meta.url), 'utf8');
@@ -30,6 +33,11 @@ check('App-Dateien werden beim Abruf nicht einzeln ersetzt', sw.includes('canUpd
 check('Installation umgeht den HTTP-Cache', sw.includes("cache: 'reload'") && !sw.includes('addAll('), '');
 const expectedCache = cacheNameFor(sw);
 check('Cache-Name folgt dem Inhalt der App-Dateien', sw.includes("const CACHE = '" + expectedCache + "'"), expectedCache);
+check('Wurzelpfad setzt Cache-Control', headers.includes('\n/\n  Cache-Control: no-cache\n'), '');
+check('Antwortheader nennen CSP, nosniff, Referrer und Standort', headers.includes('Content-Security-Policy:') && headers.includes('X-Content-Type-Options: nosniff') && headers.includes('Referrer-Policy: strict-origin-when-cross-origin') && headers.includes('Permissions-Policy: geolocation=(self)'), '');
+const modalCss = css.slice(css.indexOf('.modal{'), css.indexOf('.modal__handle'));
+check('Dialoghöhe hat vh vor dvh', modalCss.indexOf('max-height:85vh;') !== -1 && modalCss.indexOf('max-height:85vh;') < modalCss.indexOf('max-height:85dvh;'), modalCss);
+check('Action liest nur Inhalte und pinnt die Actions per Commit', workflow.includes('contents: read') && workflow.includes('actions/checkout@11d5960a326750d5838078e36cf38b85af677262') && workflow.includes('actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020') && !workflow.includes('actions/checkout@v4') && !workflow.includes('actions/setup-node@v4'), '');
 for (const [name, size] of [['icon-180.png', 180], ['icon-192.png', 192], ['icon-512.png', 512], ['icon-maskable-512.png', 512]]) {
   const buf = readFileSync(new URL('../' + name, import.meta.url));
   const width = buf.readUInt32BE(16);

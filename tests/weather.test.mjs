@@ -63,6 +63,21 @@ try {
 globalThis.fetch = originalFetch;
 check('Ein Serverfehler wiederholt nur denselben Abruf', httpCalls === 2 && httpUrls.every((url) => url.includes('icon_seamless')) && httpMessage.includes('Open-Meteo'), httpCalls + ' Abrufe, ' + httpMessage);
 
+let netCalls = 0;
+globalThis.fetch = async () => {
+  netCalls += 1;
+  throw new TypeError('Failed to fetch');
+};
+const netStarted = Date.now();
+let netMessage = '';
+try {
+  await WeatherAPI.getForecast(49.14, 9.21, 40);
+} catch (e) {
+  netMessage = e.message;
+}
+globalThis.fetch = originalFetch;
+check('Netzfehler wird einmal wiederholt, eine Zeitüberschreitung nicht', netCalls === 2 && netMessage === 'Failed to fetch' && Date.now() - netStarted >= 600 && Date.now() - netStarted < 2500, netCalls + ' Abrufe, ' + netMessage + ' nach ' + (Date.now() - netStarted) + ' ms');
+
 let limitedCalls = 0;
 globalThis.fetch = async () => {
   limitedCalls += 1;
