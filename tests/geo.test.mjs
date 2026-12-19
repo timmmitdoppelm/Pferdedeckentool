@@ -31,6 +31,16 @@ try { await searchLocation('Stall Waldrand', { explicit: false }); }
 catch (e) { typingError = e.message; }
 check('Tippen fragt Nominatim nicht', nominatimHits.length === quiet && typingError.includes('keine Treffer'), typingError);
 
+const burstStart = Date.now();
+let burst = null;
+for (let i = 0; i < 4; i++) {
+  burst = searchLocation('Stall Waldrand ' + i, { explicit: true });
+  if (i < 3) await new Promise((resolve) => setTimeout(resolve, 60));
+}
+await burst;
+const lastBurst = nominatimHits.filter((at) => at >= burstStart).at(-1) || 0;
+check('Abgebrochene Enter-Suche verlängert die Nominatim-Pause nicht', lastBurst > 0 && lastBurst - burstStart < 1800, (lastBurst - burstStart) + ' ms bis zur letzten Anfrage');
+
 if (failures.length) {
   console.error(failures.length + ' Standort-Tests fehlgeschlagen');
   process.exit(1);

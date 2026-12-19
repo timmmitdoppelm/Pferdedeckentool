@@ -31,16 +31,20 @@ function aborted() {
 
 function waitForNominatim(signal) {
   const startAt = Math.max(Date.now(), nominatimNotBefore);
-  nominatimNotBefore = startAt + NOMINATIM_GAP_MS;
   const wait = Math.max(0, startAt - Date.now());
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       if (signal) signal.removeEventListener('abort', onAbort);
-      if (signal && signal.aborted) reject(aborted());
-      else resolve();
+      if (signal && signal.aborted) {
+        reject(aborted());
+        return;
+      }
+      nominatimNotBefore = Date.now() + NOMINATIM_GAP_MS;
+      resolve();
     }, wait);
     const onAbort = () => {
       clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
       reject(aborted());
     };
     if (signal) {

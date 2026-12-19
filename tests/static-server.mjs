@@ -15,7 +15,9 @@ const types = {
 };
 
 const server = createServer((req, res) => {
-  const path = decodeURIComponent((req.url || '/').split('?')[0]);
+  let path;
+  try { path = decodeURIComponent((req.url || '/').split('?')[0]); }
+  catch { res.writeHead(400); res.end(); return; }
   const rel = path === '/' ? '/index.html' : path;
   if (rel.includes('..')) { res.writeHead(400); res.end(); return; }
   const file = new URL('.' + rel, root);
