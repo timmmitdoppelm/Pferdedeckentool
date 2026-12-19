@@ -25,6 +25,16 @@ async function openWith(page, horses) {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
 }
 
+test('Impressum ist von der Fußzeile aus erreichbar', async ({ page }) => {
+  await openWith(page, [luna]);
+  await page.locator('#openImpressum').click();
+  await expect(page.locator('#impressum')).toBeVisible();
+  const grundlagen = page.locator('#view-grundlagen');
+  await expect(grundlagen).toContainText('Rechtsgrundlage');
+  await expect(grundlagen).toContainText('Speicherdauer');
+  await expect(grundlagen).toContainText('Betroffenenrechte');
+});
+
 test('Tastatur wechselt Tabs und öffnet ein Pferd', async ({ page }) => {
   await openWith(page, [luna, nino]);
   await page.getByRole('tab', { name: 'Wetter' }).focus();

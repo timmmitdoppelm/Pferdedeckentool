@@ -1,4 +1,7 @@
 import { readFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { cacheNameFor } from '../scripts/cache-stamp.mjs';
 
 const failures = [];
@@ -37,13 +40,39 @@ check('Wurzelpfad setzt Cache-Control', headers.includes('\n/\n  Cache-Control: 
 check('Antwortheader nennen CSP, nosniff, Referrer und Standort', headers.includes('Content-Security-Policy:') && headers.includes('X-Content-Type-Options: nosniff') && headers.includes('Referrer-Policy: strict-origin-when-cross-origin') && headers.includes('Permissions-Policy: geolocation=(self)'), '');
 const modalCss = css.slice(css.indexOf('.modal{'), css.indexOf('.modal__handle'));
 check('Dialoghöhe hat vh vor dvh', modalCss.indexOf('max-height:85vh;') !== -1 && modalCss.indexOf('max-height:85vh;') < modalCss.indexOf('max-height:85dvh;'), modalCss);
-check('Action liest nur Inhalte und pinnt die Actions per Commit', workflow.includes('contents: read') && workflow.includes('actions/checkout@11d5960a326750d5838078e36cf38b85af677262') && workflow.includes('actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020') && !workflow.includes('actions/checkout@v4') && !workflow.includes('actions/setup-node@v4'), '');
+check('Action liest nur Inhalte und pinnt die Actions per Commit', workflow.includes('contents: read') && workflow.includes('actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2') && workflow.includes('actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0') && !workflow.includes('actions/checkout@v4') && !workflow.includes('actions/setup-node@v4'), '');
+check('Impressum nennt Grundlage, Speicherdauer und Betroffenenrechte', html.includes('id="impressum"') && html.includes('Rechtsgrundlage') && html.includes('Speicherdauer') && html.includes('Betroffenenrechte'), '');
 for (const [name, size] of [['icon-180.png', 180], ['icon-192.png', 192], ['icon-512.png', 512], ['icon-maskable-512.png', 512]]) {
   const buf = readFileSync(new URL('../' + name, import.meta.url));
   const width = buf.readUInt32BE(16);
   const height = buf.readUInt32BE(20);
   check(name + ' hat ' + size + ' Pixel', buf[0] === 0x89 && width === size && height === size, width + 'x' + height);
 }
+
+function statusAt(port, path) {
+  return new Promise((resolve) => {
+    const req = httpRequest({ hostname: '127.0.0.1', port, path, method: 'GET' }, (res) => {
+      res.resume();
+      resolve(res.statusCode);
+    });
+    req.on('error', () => resolve(0));
+    req.end();
+  });
+}
+const serverPort = 4187;
+const child = spawn(process.execPath, [fileURLToPath(new URL('./static-server.mjs', import.meta.url))], {
+  env: { ...process.env, PORT: String(serverPort) },
+  stdio: 'ignore',
+});
+let up = 0;
+for (let i = 0; i < 40 && up !== 200; i++) {
+  up = await statusAt(serverPort, '/');
+  if (up !== 200) await new Promise((resolve) => setTimeout(resolve, 50));
+}
+const bad = await statusAt(serverPort, '/%');
+const still = await statusAt(serverPort, '/');
+child.kill();
+check('Ungültige Prozent-Kodierung beendet den Testserver nicht', up === 200 && bad === 400 && still === 200, up + '/' + bad + '/' + still);
 
 if (failures.length) {
   console.error(failures.length + ' Struktur-Tests fehlgeschlagen');

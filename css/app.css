@@ -31,6 +31,7 @@ button:focus:not(:focus-visible), .row:focus:not(:focus-visible){outline:none;}
 }
 .site-footer{max-width:640px;margin:0 auto;padding:4px 16px 18px;}
 .site-footer p{margin:0;font-size:.8rem;}
+.site-footer button{margin-top:8px;min-height:44px;padding:8px 0;border:0;background:none;color:var(--frost);font:inherit;font-size:.8rem;text-decoration:underline;cursor:pointer;}
 
 /* ==========================================================================
    DESIGN TOKENS

@@ -74,6 +74,11 @@ document.querySelector('.tabbar').addEventListener('click', (e) => {
   if (!btn || !btn.dataset.tab) return;
   switchTab(btn.dataset.tab);
 });
+document.getElementById('openImpressum').addEventListener('click', () => {
+  switchTab('grundlagen');
+  const target = document.getElementById('impressum');
+  if (target) target.scrollIntoView();
+});
 document.querySelector('.tabbar').addEventListener('keydown', (e) => {
   const tabs = [...document.querySelectorAll('.tabbar button')];
   const index = tabs.indexOf(document.activeElement);

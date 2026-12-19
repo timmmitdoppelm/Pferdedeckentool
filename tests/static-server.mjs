@@ -14,8 +14,11 @@ const types = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+const port = Number(process.env.PORT || 4178);
 const server = createServer((req, res) => {
-  const path = decodeURIComponent((req.url || '/').split('?')[0]);
+  let path;
+  try { path = decodeURIComponent((req.url || '/').split('?')[0]); }
+  catch { res.writeHead(400); res.end(); return; }
   const rel = path === '/' ? '/index.html' : path;
   if (rel.includes('..')) { res.writeHead(400); res.end(); return; }
   const file = new URL('.' + rel, root);
@@ -25,4 +28,4 @@ const server = createServer((req, res) => {
   res.end(readFileSync(file));
 });
 
-server.listen(4178, '127.0.0.1');
+server.listen(port, '127.0.0.1');
