@@ -1,6 +1,6 @@
 importScripts('./js/sw-cache.js');
 
-const CACHE = 'stalllaterne-474f19de20';
+const CACHE = 'stalllaterne-121c161b23';
 const ASSETS = [
   './',
   './index.html',
